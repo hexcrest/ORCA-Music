@@ -226,29 +226,36 @@ fun ProfileScreen(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: android.net.Uri? ->
         if (uri != null) {
-            try {
+            val writable = runCatching {
                 val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 context.contentResolver.takePersistableUriPermission(uri, flags)
-            } catch (e: Exception) {
-                com.orca.music.core.utils.OrcaLog.w("ProfileScreen", "Failed to take persistable URI permission", e)
+                androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.canWrite() == true
+            }.getOrDefault(false)
+            if (writable) {
+                spotifyViewModel.userPreferencesManager.downloadDirectoryUri = uri.toString()
+            } else {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Selected folder isn't writable. Pick a subfolder inside Music or Downloads, or choose a preset.")
+                }
             }
-            spotifyViewModel.userPreferencesManager.downloadDirectoryUri = uri.toString()
         }
     }
     val downloadPathDisplayName = remember(downloadDirectoryUri) {
-        if (downloadDirectoryUri.isNullOrBlank()) {
-            "Default (ORCA)"
-        } else {
-            try {
-                val uri = android.net.Uri.parse(downloadDirectoryUri)
+        when (val saved = downloadDirectoryUri) {
+            null, "" -> "Music / ORCA"
+            com.orca.music.core.data.local.UserPreferencesManager.DOWNLOAD_PRESET_DOWNLOADS -> "Downloads / ORCA"
+            com.orca.music.core.data.local.UserPreferencesManager.DOWNLOAD_PRESET_APP_PRIVATE -> "App-Private Storage"
+            else -> try {
+                val uri = android.net.Uri.parse(saved)
                 val docId = android.provider.DocumentsContract.getTreeDocumentId(uri)
                 val clean = docId.substringAfterLast(':').substringAfterLast('/').ifBlank { "Custom" }
                 "$clean / ORCA"
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 "Custom / ORCA"
             }
         }
     }
+    var showDownloadLocationDialog by remember { mutableStateOf(false) }
     var showAutomixPerformanceDialog by remember { mutableStateOf(false) }
     var showOutputPrecisionDialog by remember { mutableStateOf(false) }
     var showSpotifyAuthDialog by remember { mutableStateOf(false) }
@@ -1538,13 +1545,19 @@ fun ProfileScreen(
                             SettingsRow(
                                 icon = Icons.Rounded.Folder,
                                 title = "Download Location",
+                                subtitle = downloadPathDisplayName,
                                 onClick = {
-                                    folderPickerLauncher.launch(null)
+                                    showDownloadLocationDialog = true
                                 },
                                 trailingContent = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = if (downloadDirectoryUri != null) "Custom" else "Default",
+                                            text = when (downloadDirectoryUri) {
+                                                null, "" -> "Music"
+                                                com.orca.music.core.data.local.UserPreferencesManager.DOWNLOAD_PRESET_DOWNLOADS -> "Downloads"
+                                                com.orca.music.core.data.local.UserPreferencesManager.DOWNLOAD_PRESET_APP_PRIVATE -> "Private"
+                                                else -> "Custom"
+                                            },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = OrcaChrome.ink.copy(alpha = 0.7f)
                                         )
@@ -2472,6 +2485,115 @@ fun ProfileScreen(
         }
 
         // Output Precision Selection Dialog
+        com.orca.music.core.components.OrcaDialog(
+            visible = showDownloadLocationDialog,
+            onDismissRequest = { showDownloadLocationDialog = false },
+            title = "Download Location",
+            showButtons = false,
+            useDialogWindow = true,
+            hazeState = null,
+            containerColor = OrcaChrome.neutral(Color.Black, LightModalStyle.surface),
+            borderColor = OrcaChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
+            scrollableContent = true
+        ) {
+            val options = listOf(
+                Triple(null, "Music / ORCA (Recommended)", "Public Music folder via MediaStore — works cleanly without Android folder limits."),
+                Triple(
+                    com.orca.music.core.data.local.UserPreferencesManager.DOWNLOAD_PRESET_DOWNLOADS,
+                    "Downloads / ORCA",
+                    "Public Downloads folder via MediaStore — no SAF permission needed."
+                ),
+                Triple(
+                    com.orca.music.core.data.local.UserPreferencesManager.DOWNLOAD_PRESET_APP_PRIVATE,
+                    "App-Private Storage",
+                    "Stored inside ORCA app data — fast and hidden from system galleries."
+                ),
+            )
+            options.forEach { (value, label, subtitle) ->
+                val isSelected = downloadDirectoryUri == value || (value == null && downloadDirectoryUri.isNullOrBlank())
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) OrcaChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
+                        .clickable {
+                            spotifyViewModel.userPreferencesManager.downloadDirectoryUri = value
+                            showDownloadLocationDialog = false
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp),
+                            color = OrcaChrome.neutral(Color.White, LightModalStyle.title),
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = OrcaChrome.neutral(Color(0xFF9E9EA7), Color(0xFF5F5B54)),
+                        )
+                    }
+                    if (isSelected) {
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = OrcaChrome.neutral(Color.White, LightModalStyle.selected),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = OrcaChrome.ink.copy(alpha = 0.08f))
+            Spacer(Modifier.height(6.dp))
+            val isCustomUri = !downloadDirectoryUri.isNullOrBlank() && downloadDirectoryUri?.startsWith("content://") == true
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isCustomUri) OrcaChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
+                    .clickable {
+                        showDownloadLocationDialog = false
+                        val initialUri = runCatching {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                android.provider.DocumentsContract.buildDocumentUri(
+                                    "com.android.externalstorage.documents",
+                                    "primary:Music/ORCA"
+                                )
+                            } else null
+                        }.getOrNull()
+                        folderPickerLauncher.launch(initialUri)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isCustomUri) "Custom Subfolder ($downloadPathDisplayName)" else "Choose Custom Subfolder…",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp),
+                        color = OrcaChrome.neutral(Color.White, LightModalStyle.title),
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Android blocks selecting top-level Music/Downloads/root folders. Inside the picker, tap CREATE NEW FOLDER (or open a subfolder) before tapping USE THIS FOLDER.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                        color = OrcaChrome.neutral(Color(0xFF9E9EA7), Color(0xFF5F5B54)),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Rounded.FolderOpen,
+                    contentDescription = null,
+                    tint = OrcaChrome.neutral(Color.White, LightModalStyle.selected),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
         com.orca.music.core.components.OrcaDialog(
             visible = showOutputPrecisionDialog,
             onDismissRequest = { showOutputPrecisionDialog = false },

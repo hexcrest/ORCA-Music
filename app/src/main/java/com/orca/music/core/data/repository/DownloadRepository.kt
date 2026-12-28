@@ -354,7 +354,7 @@ class DownloadRepository @Inject constructor(
         val tracks = playlistDao.getTracksForPlaylistSync(folderId)
         val newSafFilesByName = HashMap<String, String>()
         val customTreeUriStr = userPreferencesManager.downloadDirectoryUri
-        if (!customTreeUriStr.isNullOrBlank()) {
+        if (!customTreeUriStr.isNullOrBlank() && customTreeUriStr.startsWith("content://")) {
             runCatching {
                 val rootDoc = DocumentFile.fromTreeUri(context, Uri.parse(customTreeUriStr))
                 val orcaDir = rootDoc?.findFile("ORCA")

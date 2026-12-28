@@ -1190,4 +1190,9 @@ class UserPreferencesManager @Inject constructor(
         watchConnection(context)
         SourceRegistry.init(this)
     }
+
+    companion object {
+        const val DOWNLOAD_PRESET_DOWNLOADS = "preset:downloads"
+        const val DOWNLOAD_PRESET_APP_PRIVATE = "preset:app_private"
+    }
 }

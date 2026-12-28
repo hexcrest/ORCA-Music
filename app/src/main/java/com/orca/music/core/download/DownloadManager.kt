@@ -451,8 +451,35 @@ class DownloadManager @Inject constructor(
     ): String? = withContext(Dispatchers.IO) {
         if (!stagedFile.exists() || stagedFile.length() <= 0L) return@withContext null
 
-        // 1. User-configured SAF directory
-        if (!customTreeUriStr.isNullOrBlank()) {
+        fun writeToAppOrPublicDir(targetDir: File, scanPath: Boolean): String {
+            targetDir.mkdirs()
+            var destFile = File(targetDir, audioFileName)
+            var suffix = 1
+            while (!destFile.createNewFile()) {
+                destFile = File(targetDir, "${audioFileName.substringBeforeLast('.')} (${suffix++}).${audioFileName.substringAfterLast('.')}")
+            }
+            publication.file = destFile
+            stagedFile.inputStream().use { input ->
+                FileOutputStream(destFile).use { out -> input.copyTo(out, bufferSize = 64 * 1024) }
+            }
+            check(isVerifiedCopy(stagedFile.length(), destFile.length())) { "Incomplete local audio write" }
+            if (scanPath) {
+                runCatching {
+                    MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(audioMimeType), null)
+                }
+            }
+            return destFile.absolutePath
+        }
+
+        // 0. App-Private Storage preset (no SAF or MediaStore visibility)
+        if (customTreeUriStr == UserPreferencesManager.DOWNLOAD_PRESET_APP_PRIVATE) {
+            val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
+            val targetDir = File(baseDir, "ORCA/$cleanPlaylistName")
+            return@withContext writeToAppOrPublicDir(targetDir, scanPath = false)
+        }
+
+        // 1. User-configured custom SAF directory (content:// tree URI)
+        if (!customTreeUriStr.isNullOrBlank() && customTreeUriStr.startsWith("content://")) {
             val resolvedDoc = resolveSafTargetDocument(
                 customTreeUriStr = customTreeUriStr,
                 cleanPlaylistName = cleanPlaylistName,
@@ -467,7 +494,51 @@ class DownloadManager @Inject constructor(
             return@withContext resolvedDoc.uri.toString()
         }
 
-        // 2. Public MediaStore Audio on Android Q+ so external players & system media library detect it cleanly
+        // 2. Downloads / ORCA preset (MediaStore.Downloads on Q+, public Downloads on pre-Q)
+        if (customTreeUriStr == UserPreferencesManager.DOWNLOAD_PRESET_DOWNLOADS) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/ORCA/$cleanPlaylistName/"
+                val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, audioFileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, audioMimeType)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val dlUri = runCatching { context.contentResolver.insert(collection, values) }.getOrNull()
+                if (dlUri != null) {
+                    try {
+                        context.contentResolver.openOutputStream(dlUri, "w")?.use { out ->
+                            stagedFile.inputStream().use { input -> input.copyTo(out, bufferSize = 64 * 1024) }
+                        } ?: throw IllegalStateException("Cannot open MediaStore Downloads stream")
+                        verifyPublishedLength(dlUri, stagedFile.length())
+                        val publishValues = ContentValues().apply {
+                            put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        }
+                        check(context.contentResolver.update(dlUri, publishValues, null, null) == 1) {
+                            "MediaStore did not publish download"
+                        }
+                        publication.uri = dlUri
+                        return@withContext dlUri.toString()
+                    } catch (e: Exception) {
+                        runCatching { context.contentResolver.delete(dlUri, null, null) }
+                        OrcaLog.w("DownloadManager", "Downloads MediaStore publish failed: ${e.message}")
+                    }
+                }
+            }
+            val dlDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "ORCA/$cleanPlaylistName"
+            )
+            val fallbackDir = if (runCatching { (dlDir.exists() || dlDir.mkdirs()) && dlDir.canWrite() }.getOrDefault(false)) {
+                dlDir
+            } else {
+                File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "ORCA/$cleanPlaylistName")
+            }
+            return@withContext writeToAppOrPublicDir(fallbackDir, scanPath = true)
+        }
+
+        // 3. Default Public MediaStore Audio (Music/ORCA) on Android Q+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val relativePath = "${Environment.DIRECTORY_MUSIC}/ORCA/$cleanPlaylistName/"
             val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -523,7 +594,6 @@ class DownloadManager @Inject constructor(
                         "MediaStore did not publish the download"
                     }
                     publication.uri = mediaUri
-                    // Best-effort filesystem path scan for immediate third-party gallery/player visibility
                     runCatching {
                         context.contentResolver.query(
                             mediaUri,
@@ -548,7 +618,7 @@ class DownloadManager @Inject constructor(
             }
         }
 
-        // 3. Pre-Q shared Music directory (or app-private fallback if external public write fails)
+        // 4. Pre-Q shared Music directory (or app-private fallback if external public write fails)
         val publicDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
             "ORCA/$cleanPlaylistName"
@@ -558,22 +628,7 @@ class DownloadManager @Inject constructor(
         } else {
             File(File(context.filesDir, "ORCA").apply { mkdirs() }, cleanPlaylistName).apply { mkdirs() }
         }
-        var destFile = File(targetDir, audioFileName)
-        var suffix = 1
-        while (!destFile.createNewFile()) {
-            destFile = File(targetDir, "${audioFileName.substringBeforeLast('.')} (${suffix++}).${audioFileName.substringAfterLast('.')}")
-        }
-        publication.file = destFile
-        stagedFile.inputStream().use { input ->
-            FileOutputStream(destFile).use { out -> input.copyTo(out, bufferSize = 64 * 1024) }
-        }
-        check(isVerifiedCopy(stagedFile.length(), destFile.length())) { "Incomplete local audio write" }
-        if (destFile.absolutePath.startsWith(publicDir.absolutePath)) {
-            runCatching {
-                MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(audioMimeType), null)
-            }
-        }
-        destFile.absolutePath
+        writeToAppOrPublicDir(targetDir, scanPath = targetDir.absolutePath.startsWith(publicDir.absolutePath))
     }
 
     fun startDownload(
