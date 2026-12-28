@@ -24,9 +24,9 @@ enum class RustFilterType(val code: Int, val aboTag: String) {
 @Serializable
 data class RustPeqBand(
     @SerialName("type") val filterTypeCode: Int = RustFilterType.PEAKING.code,
-    @SerialName("freq") val freqHz: Float = 1000f,
-    @SerialName("gain") val gainDb: Float = 0f,
-    @SerialName("q") val q: Float = 1.41f,
+    val freqHz: Float = 1000f,
+    val gainDb: Float = 0f,
+    val q: Float = 1.41f,
 ) {
     val filterType: RustFilterType
         get() = RustFilterType.fromCode(filterTypeCode)
@@ -34,12 +34,19 @@ data class RustPeqBand(
 
 @Serializable
 data class RustPeqPreset(
-    val id: String,
-    val brand: String,
-    val name: String,
-    @SerialName("preamp_db") val preampDb: Float = 0f,
+    val id: String = "custom",
+    val brand: String = "Custom",
+    val name: String = "Custom Preset",
+    val preampDb: Float = 0f,
     val bands: List<RustPeqBand> = emptyList(),
     val isBuiltIn: Boolean = true,
+)
+
+@Serializable
+private data class AutoEqParsePayload(
+    val ok: Boolean = false,
+    val preampDb: Float = 0f,
+    val bands: List<RustPeqBand> = emptyList(),
 )
 
 /**
@@ -58,7 +65,7 @@ object OrcaRustAudio {
             System.loadLibrary("orca_audio_core")
             true
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to load liborca_audio_core.so", t)
+            runCatching { Log.e(TAG, "Failed to load liborca_audio_core.so", t) }
             false
         }
     }
@@ -81,12 +88,18 @@ object OrcaRustAudio {
         return runCatching {
             val payload = nativeParseAutoEqTxt(rawTxt)
             if (payload.isBlank() || payload == "null") return null
-            json.decodeFromString<RustPeqPreset>(payload).copy(
+            val parsed = json.decodeFromString<AutoEqParsePayload>(payload)
+            if (!parsed.ok || parsed.bands.isEmpty()) return null
+            RustPeqPreset(
                 id = "custom_${System.currentTimeMillis()}",
                 brand = "Custom",
                 name = fallbackName,
+                preampDb = parsed.preampDb,
+                bands = parsed.bands,
                 isBuiltIn = false,
             )
+        }.onFailure {
+            Log.w(TAG, "AutoEQ parse failed: ${it.message}")
         }.getOrNull()
     }
 

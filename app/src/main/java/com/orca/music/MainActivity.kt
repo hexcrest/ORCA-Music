@@ -979,10 +979,9 @@ fun ORCAApp(
                         )
                     }
 
-                    val currentRoute by navController.currentBackStackEntryFlow.collectAsStateWithLifecycle(initialValue = null)
                     com.orca.music.features.profile.OrcaStartupUpdateDialog(
                         updateManager = updateManager,
-                        isOnUpdateScreen = currentRoute?.destination?.route == "check_update",
+                        isOnUpdateScreen = currentRoute == "check_update",
                     )
                 }
             }

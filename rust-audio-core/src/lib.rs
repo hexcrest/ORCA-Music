@@ -27,115 +27,149 @@ type jfloatArray = *mut c_void;
 type jintArray = *mut c_void;
 type jsize = i32;
 
-// Minimal JNI function table offsets (JNI spec v1.6+ indices, strictly stable on Android ART)
+// Exact 233-slot JNI v1.6 JNINativeInterface table matching Android NDK jni.h.
 #[repr(C)]
 pub struct JNINativeInterface {
-    _reserved0: *mut c_void,
-    _reserved1: *mut c_void,
-    _reserved2: *mut c_void,
-    _reserved3: *mut c_void,
-    _get_version: *mut c_void,
-    _define_class: *mut c_void,
-    _find_class: *mut c_void,
-    _from_reflected_method: *mut c_void,
-    _from_reflected_field: *mut c_void,
-    _to_reflected_method: *mut c_void,
-    _get_superclass: *mut c_void,
-    _is_assignable_from: *mut c_void,
-    _to_reflected_field: *mut c_void,
-    _throw: *mut c_void,
-    _throw_new: *mut c_void,
-    _exception_occurred: *mut c_void,
-    _exception_describe: *mut c_void,
-    _exception_clear: *mut c_void,
-    _fatal_error: *mut c_void,
-    _push_local_frame: *mut c_void,
-    _pop_local_frame: *mut c_void,
-    _new_global_ref: *mut c_void,
-    _delete_global_ref: *mut c_void,
-    _delete_local_ref: *mut c_void,
-    _is_same_object: *mut c_void,
-    _new_local_ref: *mut c_void,
-    _ensure_local_capacity: *mut c_void,
-    _alloc_object: *mut c_void,
-    _new_object: *mut c_void,
-    _new_object_v: *mut c_void,
-    _new_object_a: *mut c_void,
-    _get_object_class: *mut c_void,
-    _is_instance_of: *mut c_void,
-    _get_method_id: *mut c_void,
-    _call_obj: [*mut c_void; 33],
-    _get_field: [*mut c_void; 9],
-    _set_field: [*mut c_void; 9],
-    _get_static_method_id: *mut c_void,
-    _call_static: [*mut c_void; 30],
-    _get_static_field: [*mut c_void; 10],
-    _set_static_field: [*mut c_void; 10],
-    new_string_utf: unsafe extern "C" fn(JNIEnv, *const c_char) -> jstring,
-    _get_string_utf_length: *mut c_void,
-    get_string_utf_chars: unsafe extern "C" fn(JNIEnv, jstring, *mut jboolean) -> *const c_char,
-    release_string_utf_chars: unsafe extern "C" fn(JNIEnv, jstring, *const c_char),
-    get_array_length: unsafe extern "C" fn(JNIEnv, *mut c_void) -> jsize,
-    _new_object_array: *mut c_void,
-    _get_object_array_element: *mut c_void,
-    _set_object_array_element: *mut c_void,
-    _new_boolean_array: *mut c_void,
-    new_byte_array: unsafe extern "C" fn(JNIEnv, jsize) -> jbyteArray,
-    _new_char_array: *mut c_void,
-    _new_short_array: *mut c_void,
-    _new_int_array: *mut c_void,
-    _new_long_array: *mut c_void,
-    _new_float_array: *mut c_void,
-    _new_double_array: *mut c_void,
-    _get_boolean_array_elements: *mut c_void,
-    get_byte_array_elements: unsafe extern "C" fn(JNIEnv, jbyteArray, *mut jboolean) -> *mut i8,
-    _get_char_array_elements: *mut c_void,
-    _get_short_array_elements: *mut c_void,
-    get_int_array_elements: unsafe extern "C" fn(JNIEnv, jintArray, *mut jboolean) -> *mut i32,
-    _get_long_array_elements: *mut c_void,
-    get_float_array_elements: unsafe extern "C" fn(JNIEnv, jfloatArray, *mut jboolean) -> *mut f32,
-    _get_double_array_elements: *mut c_void,
-    _release_boolean_array_elements: *mut c_void,
-    release_byte_array_elements: unsafe extern "C" fn(JNIEnv, jbyteArray, *mut i8, jint),
-    _release_char_array_elements: *mut c_void,
-    _release_short_array_elements: *mut c_void,
-    release_int_array_elements: unsafe extern "C" fn(JNIEnv, jintArray, *mut i32, jint),
-    _release_long_array_elements: *mut c_void,
-    release_float_array_elements: unsafe extern "C" fn(JNIEnv, jfloatArray, *mut f32, jint),
-    _release_double_array_elements: *mut c_void,
-    _get_boolean_region: *mut c_void,
-    _get_byte_region: *mut c_void,
-    _get_char_region: *mut c_void,
-    _get_short_region: *mut c_void,
-    _get_int_region: *mut c_void,
-    _get_long_region: *mut c_void,
-    _get_float_region: *mut c_void,
-    _get_double_region: *mut c_void,
-    _set_boolean_region: *mut c_void,
-    set_byte_array_region: unsafe extern "C" fn(JNIEnv, jbyteArray, jsize, jsize, *const i8),
-    _set_char_array_region: *mut c_void,
-    _set_short_array_region: *mut c_void,
-    _set_int_array_region: *mut c_void,
-    _set_long_array_region: *mut c_void,
-    _set_float_array_region: *mut c_void,
-    _set_double_array_region: *mut c_void,
-    _register_natives: *mut c_void,
-    _unregister_natives: *mut c_void,
-    _monitor_enter: *mut c_void,
-    _monitor_exit: *mut c_void,
-    _get_java_vm: *mut c_void,
-    _get_string_region: *mut c_void,
-    _get_string_utf_region: *mut c_void,
-    _get_primitive_array_critical: *mut c_void,
-    _release_primitive_array_critical: *mut c_void,
-    _get_string_critical: *mut c_void,
-    _release_string_critical: *mut c_void,
-    _new_weak_global_ref: *mut c_void,
-    _delete_weak_global_ref: *mut c_void,
-    _exception_check: *mut c_void,
-    _new_direct_byte_buffer: *mut c_void,
-    get_direct_buffer_address: unsafe extern "C" fn(JNIEnv, jobject) -> *mut c_void,
-    _get_direct_buffer_capacity: *mut c_void,
+    _reserved0: *mut c_void,                             // 0
+    _reserved1: *mut c_void,                             // 1
+    _reserved2: *mut c_void,                             // 2
+    _reserved3: *mut c_void,                             // 3
+    _get_version: *mut c_void,                           // 4
+    _define_class: *mut c_void,                          // 5
+    _find_class: *mut c_void,                            // 6
+    _from_reflected_method: *mut c_void,                 // 7
+    _from_reflected_field: *mut c_void,                  // 8
+    _to_reflected_method: *mut c_void,                   // 9
+    _get_superclass: *mut c_void,                        // 10
+    _is_assignable_from: *mut c_void,                    // 11
+    _to_reflected_field: *mut c_void,                    // 12
+    _throw: *mut c_void,                                 // 13
+    _throw_new: *mut c_void,                             // 14
+    _exception_occurred: *mut c_void,                    // 15
+    _exception_describe: *mut c_void,                    // 16
+    _exception_clear: *mut c_void,                       // 17
+    _fatal_error: *mut c_void,                           // 18
+    _push_local_frame: *mut c_void,                      // 19
+    _pop_local_frame: *mut c_void,                       // 20
+    _new_global_ref: *mut c_void,                        // 21
+    _delete_global_ref: *mut c_void,                     // 22
+    _delete_local_ref: *mut c_void,                      // 23
+    _is_same_object: *mut c_void,                        // 24
+    _new_local_ref: *mut c_void,                         // 25
+    _ensure_local_capacity: *mut c_void,                 // 26
+    _alloc_object: *mut c_void,                          // 27
+    _new_object: *mut c_void,                            // 28
+    _new_object_v: *mut c_void,                          // 29
+    _new_object_a: *mut c_void,                          // 30
+    _get_object_class: *mut c_void,                      // 31
+    _is_instance_of: *mut c_void,                        // 32
+    _get_method_id: *mut c_void,                         // 33
+    _call_obj: [*mut c_void; 30],                        // 34..63 (CallObject..CallVoidA)
+    _call_nonvirtual: [*mut c_void; 30],                 // 64..93 (CallNonvirtualObject..CallNonvirtualVoidA)
+    _get_field_id: *mut c_void,                          // 94
+    _get_field: [*mut c_void; 9],                        // 95..103
+    _set_field: [*mut c_void; 9],                        // 104..112
+    _get_static_method_id: *mut c_void,                  // 113
+    _call_static: [*mut c_void; 30],                     // 114..143
+    _get_static_field_id: *mut c_void,                   // 144
+    _get_static_field: [*mut c_void; 9],                 // 145..153
+    _set_static_field: [*mut c_void; 9],                 // 154..162
+    _new_string: *mut c_void,                            // 163
+    _get_string_length: *mut c_void,                     // 164
+    _get_string_chars: *mut c_void,                      // 165
+    _release_string_chars: *mut c_void,                  // 166
+    new_string_utf: unsafe extern "C" fn(JNIEnv, *const c_char) -> jstring, // 167
+    _get_string_utf_length: *mut c_void,                 // 168
+    get_string_utf_chars: unsafe extern "C" fn(JNIEnv, jstring, *mut jboolean) -> *const c_char, // 169
+    release_string_utf_chars: unsafe extern "C" fn(JNIEnv, jstring, *const c_char), // 170
+    get_array_length: unsafe extern "C" fn(JNIEnv, *mut c_void) -> jsize, // 171
+    _new_object_array: *mut c_void,                      // 172
+    _get_object_array_element: *mut c_void,              // 173
+    _set_object_array_element: *mut c_void,              // 174
+    _new_boolean_array: *mut c_void,                     // 175
+    new_byte_array: unsafe extern "C" fn(JNIEnv, jsize) -> jbyteArray, // 176
+    _new_char_array: *mut c_void,                        // 177
+    _new_short_array: *mut c_void,                       // 178
+    _new_int_array: *mut c_void,                         // 179
+    _new_long_array: *mut c_void,                        // 180
+    _new_float_array: *mut c_void,                       // 181
+    _new_double_array: *mut c_void,                      // 182
+    _get_boolean_array_elements: *mut c_void,            // 183
+    get_byte_array_elements: unsafe extern "C" fn(JNIEnv, jbyteArray, *mut jboolean) -> *mut i8, // 184
+    _get_char_array_elements: *mut c_void,               // 185
+    _get_short_array_elements: *mut c_void,              // 186
+    get_int_array_elements: unsafe extern "C" fn(JNIEnv, jintArray, *mut jboolean) -> *mut i32, // 187
+    _get_long_array_elements: *mut c_void,               // 188
+    get_float_array_elements: unsafe extern "C" fn(JNIEnv, jfloatArray, *mut jboolean) -> *mut f32, // 189
+    _get_double_array_elements: *mut c_void,             // 190
+    _release_boolean_array_elements: *mut c_void,        // 191
+    release_byte_array_elements: unsafe extern "C" fn(JNIEnv, jbyteArray, *mut i8, jint), // 192
+    _release_char_array_elements: *mut c_void,           // 193
+    _release_short_array_elements: *mut c_void,          // 194
+    release_int_array_elements: unsafe extern "C" fn(JNIEnv, jintArray, *mut i32, jint), // 195
+    _release_long_array_elements: *mut c_void,           // 196
+    release_float_array_elements: unsafe extern "C" fn(JNIEnv, jfloatArray, *mut f32, jint), // 197
+    _release_double_array_elements: *mut c_void,         // 198
+    _get_boolean_region: *mut c_void,                    // 199
+    _get_byte_region: *mut c_void,                       // 200
+    _get_char_region: *mut c_void,                       // 201
+    _get_short_region: *mut c_void,                      // 202
+    _get_int_region: *mut c_void,                        // 203
+    _get_long_region: *mut c_void,                       // 204
+    _get_float_region: *mut c_void,                      // 205
+    _get_double_region: *mut c_void,                     // 206
+    _set_boolean_region: *mut c_void,                    // 207
+    set_byte_array_region: unsafe extern "C" fn(JNIEnv, jbyteArray, jsize, jsize, *const i8), // 208
+    _set_char_array_region: *mut c_void,                 // 209
+    _set_short_array_region: *mut c_void,                // 210
+    _set_int_array_region: *mut c_void,                  // 211
+    _set_long_array_region: *mut c_void,                 // 212
+    _set_float_array_region: *mut c_void,                // 213
+    _set_double_array_region: *mut c_void,               // 214
+    _register_natives: *mut c_void,                      // 215
+    _unregister_natives: *mut c_void,                    // 216
+    _monitor_enter: *mut c_void,                         // 217
+    _monitor_exit: *mut c_void,                          // 218
+    _get_java_vm: *mut c_void,                           // 219
+    _get_string_region: *mut c_void,                     // 220
+    _get_string_utf_region: *mut c_void,                 // 221
+    _get_primitive_array_critical: *mut c_void,          // 222
+    _release_primitive_array_critical: *mut c_void,      // 223
+    _get_string_critical: *mut c_void,                   // 224
+    _release_string_critical: *mut c_void,               // 225
+    _new_weak_global_ref: *mut c_void,                   // 226
+    _delete_weak_global_ref: *mut c_void,                // 227
+    _exception_check: *mut c_void,                       // 228
+    _new_direct_byte_buffer: *mut c_void,                // 229
+    get_direct_buffer_address: unsafe extern "C" fn(JNIEnv, jobject) -> *mut c_void, // 230
+    _get_direct_buffer_capacity: *mut c_void,            // 231
+    _get_object_ref_type: *mut c_void,                   // 232
+}
+
+#[cfg(test)]
+mod jni_abi_tests {
+    use super::JNINativeInterface;
+    use std::ffi::c_void;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn jni_vtable_matches_ndk_jni_h_slots() {
+        let p = size_of::<*mut c_void>();
+        assert_eq!(size_of::<JNINativeInterface>(), 233 * p);
+        assert_eq!(offset_of!(JNINativeInterface, new_string_utf), 167 * p);
+        assert_eq!(offset_of!(JNINativeInterface, get_string_utf_chars), 169 * p);
+        assert_eq!(offset_of!(JNINativeInterface, release_string_utf_chars), 170 * p);
+        assert_eq!(offset_of!(JNINativeInterface, get_array_length), 171 * p);
+        assert_eq!(offset_of!(JNINativeInterface, new_byte_array), 176 * p);
+        assert_eq!(offset_of!(JNINativeInterface, get_byte_array_elements), 184 * p);
+        assert_eq!(offset_of!(JNINativeInterface, get_int_array_elements), 187 * p);
+        assert_eq!(offset_of!(JNINativeInterface, get_float_array_elements), 189 * p);
+        assert_eq!(offset_of!(JNINativeInterface, release_byte_array_elements), 192 * p);
+        assert_eq!(offset_of!(JNINativeInterface, release_int_array_elements), 195 * p);
+        assert_eq!(offset_of!(JNINativeInterface, release_float_array_elements), 197 * p);
+        assert_eq!(offset_of!(JNINativeInterface, set_byte_array_region), 208 * p);
+        assert_eq!(offset_of!(JNINativeInterface, get_direct_buffer_address), 230 * p);
+    }
 }
 
 unsafe fn jstring_to_rust(env: JNIEnv, js: jstring) -> String {
