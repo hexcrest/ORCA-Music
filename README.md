@@ -1,55 +1,72 @@
-<div align="center">
+<p align="center">
+  <img src="assets/logo.png" alt="ORCA Logo" width="160" />
+</p>
 
-<img src="docs/assets/velvetaudio-icon.png" alt="VelvetAudio Logo" width="140" height="140" />
+<h1 align="center">ORCA</h1>
 
-# VelvetAudio
+<p align="center">
+  <strong>Bit-Perfect Android Audiophile Player · Rust 10-Band Parametric EQ · Word-Synced Kinetic Lyrics</strong>
+</p>
 
-**Aesthetic Audiophile YouTube Music Client & Hi-Res Player**
-
-[![Platform](https://img.shields.io/badge/Android-9.0%2B%20(API%2028--35)-0A0A0F?style=for-the-badge&logo=android&logoColor=FF2D55)](https://developer.android.com)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7C3AED?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Frosted%20Glass-FF2D55?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![Media3](https://img.shields.io/badge/Media3-1.11.1%20%2B%20FFmpeg-1E293B?style=for-the-badge)](https://developer.android.com/media/media3)
-[![Latest Release](https://img.shields.io/github/v/release/hexcrest/VelvetAudio?style=for-the-badge&color=34D399&label=Release)](https://github.com/hexcrest/VelvetAudio/releases/latest)
-[![License: GPLv3](https://img.shields.io/badge/License-GPLv3-FDE68A?style=for-the-badge)](LICENSE)
-
-*High-precision Android audio player (`com.velvetaudio.app`) featuring frosted Liquid-Glass UI, ONNX Automix, bit-perfect C++ USB DAC output, hardware backdrop refraction shaders, animated album canvas, multi-provider kinetic lyrics, Replay stats, Listen Together party rooms, and in-app GitHub self-updates.*
-
-[Download APK](https://github.com/hexcrest/VelvetAudio/releases/latest) · [Features](#features) · [License](#license) · [Building from Source](#building-from-source)
-
-</div>
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Android%20(minSdk%2024%20%E2%86%92%20target%2035)-0A84FF?style=for-the-badge" alt="Platform Android" />
+  <img src="https://img.shields.io/badge/Audio%20Core-Rust%20f64%2F32--bit%20Float-E45B26?style=for-the-badge" alt="Rust Audio Core" />
+  <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20Frosted%20Glass-7C3AED?style=for-the-badge" alt="Jetpack Compose" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-22C55E?style=for-the-badge" alt="GPL-3.0" />
+</p>
 
 ---
 
-## Features
+## Highlights
 
-### Playback & Audiophile Audio Engine
-- **YouTube Music Streaming & Pluggable Addons:** Browse Home, Explore, Speed Dial, Top Picks, Personalized Mixes, Search, Library, and offline downloads via InnerTube + NewPipeExtractor + custom Source addons.
-- **Bit-Perfect USB DAC Output (C++ NDK):** Direct USB DAC exclusive output bypassing Android resampling whenever hardware supports the native sample rate and bit depth.
-- **Automix & Crossfade (0–12s):** True equal-power gapless crossfade and on-device ONNX beat/downbeat Automix transitions.
-- **FFmpeg Lossless Decoders & SMB/WebDAV/Local:** Native `ALAC`, `FLAC`, `AC-4`, `EAC-3`, and `DTS` decoding alongside Local Storage (`Music/VelvetAudio`), SMB shares, and WebDAV libraries.
-- **Stats for Nerds & System Equalizer:** Live codec, sample rate, bit depth, output route, and audio pipeline diagnostics inside Now Playing.
-
-### Frosted Liquid-Glass UI & Synchronized Lyrics
-- **Hardware Backdrop Refraction & Haze Frosted Glass:** Floating Glass Tab Bar with `GlassSelectionPill`, artwork-driven mesh gradients, animated release canvas, and 120Hz smooth springs.
-- **Multi-Provider Word-Synced Lyrics:** Fetches syllable-by-syllable and line-synced lyrics across `LRCLIB`, `KuGou`, `BetterLyrics`, `BiniLyrics`, `LyricsPlus`, `SimpMusic`, `Unison`, `Megalobiz`, and `Genius`, with interactive provider switching, timing offset controls, on-device translation, and shareable Lyrics Cards & Videos.
-
-### Social, Sync & Self-Updates
-- **Listen Together Parties:** Share party codes (`velvetaudio://party/...`) or custom party servers with synchronized playback.
-- **Spotify, Discord, Last.fm, ListenBrainz & Replay:** Import Spotify playlists, broadcast Discord Rich Presence, scrobble plays, inspect VelvetAudio Replay stories & posters, and back up libraries to Google Drive.
-- **In-App GitHub Updater:** Automatically checks [`hexcrest/VelvetAudio`](https://github.com/hexcrest/VelvetAudio/releases) releases, verifies SHA-256 checksums, and launches the Android package installer cleanly.
-
----
-
-## License
-
-VelvetAudio is free software licensed under the **GNU General Public License v3.0 (GPLv3)**. See [`LICENSE`](LICENSE) for full terms.
+- **Liquid Frosted Glass & High-Refresh Motion:** Smooth 60/120 Hz transitions, Spotify Canvas backdrop support, frosted home-screen widgets, adaptive monochrome launcher icon, and **Safe Blur / Reduced Shaders** compatibility toggle.
+- **Rust Native Audio & DSP Engine (`rust-audio-core/`):**
+  - Lock-free 32-bit float **10-Band Parametric EQ** (`LSC`, `PK`, `HSC`) with double-precision (`f64`) RBJ biquad coefficient math for full stability at 96 kHz / 192 kHz.
+  - Preamp headroom control (`-6.0 dB` to `0.0 dB`) applied before Band 1 plus a gentle `tanh` soft limiter above `0.98` full scale.
+  - **29 Built-In IEM Target Profiles** out of the box (Kefine Klean SV Silver/Black/Gold nozzles, KZ, CCA, Moondrop, Tangzu, 7Hz, Truthear, Simgot, Letshuoer, Kiwi Ears, BLON, QKZ, Sennheiser, ThieAudio) + Search & Brand Filters + *"Duplicate & Customize"* protection.
+  - **Equalizer APO / Squig.link `.txt` AutoEQ Import & Export**.
+- **True USB Exclusive Bit-Perfect Pipeline:**
+  - Seamless switch in **Settings → Audio Output Mode** between **`Bit-Perfect USB Direct`** and **`Rust Parametric EQ / DSP Mode`**.
+  - Priority cascade: Android 14+ `MIXER_BEHAVIOR_BIT_PERFECT` → Kernel Direct UAC 1/2 via `UsbManager` FD → Verified `AAudio` Exclusive → Honest fallback (`App Bit-Exact PCM (Android OS Mixer)`).
+  - **Hardware USB DAC Feature Unit Volume Control** (`-72 dB` to `0 dB` in fine `1/256 dB` hardware steps) + interactive Audio Pipeline diagnostic sheet.
+- **Word-Synced Lyrics & Resilient Streaming:**
+  - Expressive & Midnight kinetic lyrics modes powered by a multi-provider fallback chain (**LRCLIB**, **SimpMusic** by exact track ID, **BetterLyrics**, **LyricsPlus**, **KuGou**, **Genius**, and more).
+  - Native Lossless FLAC resolver alongside hardened YouTube Music stream resolution with per-network IPv4 trial-and-remember fallback.
+- **Verified In-App GitHub Updater:**
+  - Queries GitHub Releases (`hexcrest/ORCA-Music`), selects the optimal APK (`arm64-v8a` or `universal`), verifies **SHA-256 checksums** + **APK signing certificate match**, and triggers one-tap install.
 
 ---
 
 ## Building from Source
 
-```powershell
-# Run unit tests & build universal signed release APK (outputs app/build/outputs/apk/release/VelvetAudio.apk)
-.\gradlew.bat :app:testDevDebugUnitTest :app:assembleProdRelease
+### Prerequisites
+- **JDK 17** (`JAVA_HOME`)
+- **Android SDK** (`compileSdk 36`, `targetSdk 35`, `minSdk 24`) & **NDK 27.3.13750724** + **CMake 3.22.1**
+- **Rust & `cargo-ndk`** with targets:
+  ```bash
+  rustup target add aarch64-linux-android armv7-linux-androideabi
+  cargo install cargo-ndk
+  ```
+
+### Test & Build
+```bash
+# 1. Run native Rust DSP & AutoEQ unit tests
+cargo test --manifest-path rust-audio-core/Cargo.toml
+
+# 2. Build Debug APK (compiles rust-audio-core via cargo-ndk automatically)
+./gradlew assembleDebug
+
+# 3. Build Signed Release APKs (requires keystore.properties + persistent keystore)
+./gradlew assembleRelease
 ```
+
+Copy `keystore.properties.example` to `keystore.properties` (gitignored) and point `storeFile` to a release keystore kept **outside** git.
+
+---
+
+## Credits & License
+
+**ORCA** is licensed under the **GNU General Public License v3.0** (`LICENSE`).
+ORCA is built upon and credits the following upstream GPL-3.0 open-source projects (see [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) for full details):
+- **Obsidian Music** (`Varun7009/Obsidian-Music`) — Primary Jetpack Compose UI, Canvas/motion choreography, widgets, local/FLAC/YouTube player architecture, and word-synced lyrics rendering.
+- **BitChord** (`TeamBitChord/BitChord`) — Direct UAC USB DAC transport, AAudio exclusive verification, hardware USB Feature Unit volume logic, SimpMusic lyrics provider, and per-network IPv4 YouTube stream resilience.

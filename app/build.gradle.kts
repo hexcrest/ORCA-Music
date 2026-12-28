@@ -1,132 +1,108 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.FramesComputationMode
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Properties
-import java.security.MessageDigest
-import java.io.FileInputStream
+import java.util.zip.ZipFile
 
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("org.jetbrains.kotlin.plugin.serialization")
+  alias(libs.plugins.android.application)
+  alias(libs.plugins.kotlin.android)
+  alias(libs.plugins.kotlin.serialization)
+  alias(libs.plugins.compose.compiler)
+  alias(libs.plugins.hilt.android)
+  alias(libs.plugins.ksp)
 }
-
-/**
- * Signing details, kept out of the repository in `keystore.properties`
- * (see keystore.properties.example). Absent on a fresh checkout, in which case
- * the release build still runs and simply comes out unsigned rather than
- * failing — only whoever holds the key can produce a shippable APK.
- */
-val signing = Properties().apply {
-    val file = rootProject.file("keystore.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
-}
-
-val localProps = Properties().apply {
-    val file = rootProject.file("local.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
-}
-val lastfmApiKey: String = (
-    localProps.getProperty("LASTFM_API_KEY")
-        ?: System.getenv("LASTFM_API_KEY")
-        ?: ""
-    ).trim()
-val lastfmSecret: String = (
-    localProps.getProperty("LASTFM_SECRET")
-        ?: System.getenv("LASTFM_SECRET")
-        ?: ""
-    ).trim()
-
-/*
- * Where Listen Together's party server lives. Not a credential — it is a public
- * URL, and every device in a party has to be pointed at the same one — but it is
- * deployment-specific rather than a property of the source, which is what puts
- * it here beside the others instead of in a constant.
- *
- * Empty is a supported state, not a broken build: the field below is only the
- * *default* the address box on the Listen Together screen starts with, and
- * anything typed there wins and persists. So a fresh checkout without this line
- * builds and runs, and simply asks for an address the first time somebody opens
- * the screen. See ListenTogether.DEFAULT_SERVER.
- */
-val listenTogetherServer: String = (
-    localProps.getProperty("LISTEN_TOGETHER_SERVER")
-        ?: System.getenv("LISTEN_TOGETHER_SERVER")
-        ?: "https://bitchord-listen-together.onrender.com"
-    ).trim().trimEnd('/')
-
-/*
- * The service that checks this app's hardware key attestation and issues addon
- * tokens. See AddonAuth. Set ADDON_AUTH_SERVER in local.properties (CI: the
- * ADDON_AUTH_SERVER secret); left out, addons that ask for BitChord auth don't
- * work in the build. A fork that points this at its own server gains nothing:
- * addons only trust tokens signed by the official service's key.
- */
-val addonAuthServer: String = (
-    localProps.getProperty("ADDON_AUTH_SERVER")
-        ?: System.getenv("ADDON_AUTH_SERVER")
-        ?: ""
-    ).trim().trimEnd('/')
-if (addonAuthServer.isEmpty()) {
-    logger.warn("ADDON_AUTH_SERVER is not set (local.properties): addons that ask for BitChord auth won't work in this build.")
-}
-
-// See the root build.gradle.kts: one version for the phone and its watch app.
-val betaSuffix = rootProject.extra["bitchordBetaSuffix"] as String
 
 android {
-    namespace = "com.music.bitchord"
-    ndkVersion = "27.3.13750724"
-    // InnerTubeX's AAR requires compiling against 37; targetSdk (runtime behaviour) stays 36.
-    compileSdk = 37
-
-    // Automix's models stay in src/main/assets (the desktop build and the
-    // release that hosts them read them from there) but are not packaged: the
-    // app downloads them on first use, see AutomixModels. The rest is AGP's
-    // default pattern, which setting this replaces.
-    androidResources {
-        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:!*.onnx"
-    }
-
+    namespace = "com.orca.music"
+    compileSdk = 36
     defaultConfig {
-        applicationId = "com.velvetaudio.app"
-        minSdk = 28
+        applicationId = "com.orca.music"
+        minSdk = 24
         targetSdk = 35
-        versionCode = rootProject.extra["bitchordVersionCode"] as Int
-        versionName = rootProject.extra["bitchordVersionName"] as String
+        versionCode = 1
+        versionName = "1.0.0"
+        manifestPlaceholders["appAuthRedirectScheme"] = "orca"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
+        // Native FLAC codec (app/src/main/cpp) — Lossless quality tier.
+        ndkVersion = "27.3.13750724"
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-        }
-
-        // Last.fm credentials are supplied locally and never committed.
-        buildConfigField("String", "LASTFM_API_KEY", "\"${lastfmApiKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-        buildConfigField("String", "LASTFM_SECRET", "\"${lastfmSecret.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-        buildConfigField(
-            "String",
-            "LISTEN_TOGETHER_SERVER",
-            "\"${listenTogetherServer.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
-        )
-        buildConfigField(
-            "String",
-            "ADDON_AUTH_URL",
-            "\"${addonAuthServer.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
-        )
-        buildConfigField("String", "UPDATE_APK_PREFIX", "\"VelvetAudio\"")
-    }
-
-    splits {
-        abi {
-            isEnable = false
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
     }
 
-    // The phone <-> watch protocol, one file shared with the watch app so the
-    // two cannot drift. See wearos/protocol/.../WearProtocol.kt.
-    sourceSets {
-        getByName("main") { java.srcDir("../wearos/protocol") }
+    // Signing credentials are read from keystore.properties in project root, parent directory,
+    // or the user's home keystore (~/keystore/keystore.properties).
+    val userHomeKeystore = file("${System.getProperty("user.home")}/keystore/keystore.properties")
+    val keystorePropsFile = rootProject.file("keystore.properties").takeIf { it.exists() }
+        ?: rootProject.file("../keystore/keystore.properties").takeIf { it.exists() }
+        ?: userHomeKeystore.takeIf { it.exists() }
+    val keystoreProps = Properties()
+    signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = false
+        }
+        if (keystorePropsFile != null) {
+            keystorePropsFile.inputStream().use { stream -> keystoreProps.load(stream) }
+            create("release") {
+                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = false
+            }
+        }
     }
 
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (keystorePropsFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
+            }
+            buildConfigField("boolean", "VERBOSE_LOGGING", "false")
+        }
+        debug {
+            if (keystorePropsFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
+            }
+            // Debug-only flag used to gate verbose logging; release keeps it false by default.
+            buildConfigField("boolean", "VERBOSE_LOGGING", "true")
+        }
+    }
+    compileOptions {
+        isCoreLibraryDesugaringEnabled = true
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures {
+      compose = true
+      aidl = false
+      buildConfig = true
+      shaders = false
+    }
+
+    // Native FLAC codec (Lossless quality tier) — sources under src/main/cpp.
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
@@ -134,482 +110,353 @@ android {
         }
     }
 
-    // applicationId can only be overridden per flavor, not per build type, so a
-    // dev/prod dimension exists purely to let both sit installed side by side
-    // on the same device instead of the dev build overwriting the prod one.
-    flavorDimensions += "env"
-    productFlavors {
-        create("dev") {
-            dimension = "env"
-            applicationId = "com.velvetaudio.app.dev"
-            resValue("string", "app_name", "VelvetAudio Dev")
-        }
-        create("prod") {
-            dimension = "env"
-            // Matches defaultConfig — com.velvetaudio.app
-        }
-    }
-
-    signingConfigs {
-        val store = signing.getProperty("storeFile")?.let { path ->
-            file(path).takeIf { it.exists() } ?: rootProject.file(path).takeIf { it.exists() }
-        }
-        if (store != null && store.exists()) {
-            create("release") {
-                storeFile = store
-                storePassword = signing.getProperty("storePassword")
-                keyAlias = signing.getProperty("keyAlias")
-                keyPassword = signing.getProperty("keyPassword")
-                enableV1Signing = true
-                enableV2Signing = true
-                enableV3Signing = true
-            }
-        }
-    }
-
-    buildTypes {
-        debug {
-            if (betaSuffix.isNotEmpty()) versionNameSuffix = "-$betaSuffix"
-        }
-        release {
-            // Carried here too — see [betaSuffix]. A sideloaded beta is a
-            // release build, and it is the one that most needs the marker.
-            if (betaSuffix.isNotEmpty()) versionNameSuffix = "-$betaSuffix"
-            /*
-             * On for what it does to speed, not size. Compose is written to be
-             * run through R8 — without it every composable keeps the debug-era
-             * shape the compiler emits, and the whole UI runs measurably slower.
-             *
-             * Nothing is renamed (-dontobfuscate), and every library that reaches
-             * for classes by name — Rhino running YouTube's player JavaScript,
-             * NewPipe, InnerTubeX, QuickJS, SMBJ and BouncyCastle, ONNX's JNI,
-             * protobuf-lite, Ktor — is kept whole: see proguard-rules.pro. What R8
-             * is left to optimise is Compose, Media3, coroutines and our own
-             * code, which is where the time goes. Checked on a device through the
-             * `benchmark` build type below before it ships.
-             */
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-            // Null without a keystore to sign with: the build then produces
-            // app-release-unsigned.apk instead of failing outright.
-            signingConfig = signingConfigs.findByName("release")
-        }
-        /*
-         * The release build, installable next to the dev and prod apps: same R8,
-         * same non-debuggable runtime, signed with the debug key under its own
-         * package so it never replaces either. For measuring startup the way
-         * users get it and for checking that shrinking broke nothing — a debug
-         * build is interpreted and verified at runtime and says little about
-         * either. `./gradlew installDevBenchmark`.
-         */
-        create("benchmark") {
-            initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("debug")
-            applicationIdSuffix = ".benchmark"
-            matchingFallbacks += listOf("release")
-        }
-    }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
     packaging {
-        resources {
-            // SMBJ's BouncyCastle and jspecify both ship this descriptor.
-            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
-            // The three BouncyCastle jars (bcprov, bcutil, bcpkix) ship one licence between them.
-            pickFirsts += setOf("META-INF/LICENSE.md", "META-INF/LICENSE.txt", "META-INF/NOTICE.md")
-            // BouncyCastle data nothing here reads (~1.2 MB): the Picnic
-            // post-quantum signature tables and the certificate-path
-            // reviewer's message bundles. SMBJ, libadb and the watch
-            // installer only use digests, AES/GCM, HKDF and the X.509 builder.
-            excludes += setOf(
-                "org/bouncycastle/pqc/**",
-                "org/bouncycastle/x509/CertPathReviewerMessages*.properties",
-                "org/bouncycastle/pkix/CertPathReviewerMessages*.properties",
-            )
+      resources {
+        excludes += "/META-INF/{AL2.0,LGPL2.1}"
+      }
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
         }
     }
-    buildFeatures {
-        compose = true
-        buildConfig = true
+
+    val isReleaseRequested = gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true)
     }
-    testOptions {
-        unitTests {
-            // Unit tests run against a stub android.jar whose methods throw
-            // rather than return. That is the right default for anything whose
-            // behaviour depends on the framework, and wrong for android.util.Log
-            // — which [TrackLog] calls on every decision the source layer makes,
-            // so a test of that layer fails on the logging rather than on the
-            // logic it was written to check.
-            isReturnDefaultValues = true
+    splits {
+        abi {
+            isEnable = isReleaseRequested
+            reset()
+            include("armeabi-v7a", "arm64-v8a")
+            isUniversalApk = true
         }
+    }
+}
+
+val ndkDirPath = android.ndkDirectory.absolutePath
+val buildRustAudioCore by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Compiles rust-audio-core via cargo-ndk into app/build/rustJniLibs"
+    notCompatibleWithConfigurationCache("Runs external cargo-ndk build using Android NDK")
+    val rustProjectDir = rootProject.file("rust-audio-core")
+    val outDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
+    outDir.mkdirs()
+    workingDir = rustProjectDir
+    inputs.dir(rustProjectDir.resolve("src"))
+    inputs.file(rustProjectDir.resolve("Cargo.toml"))
+    outputs.dir(outDir)
+
+    val cargoHomeBin = file("${System.getProperty("user.home")}/.cargo/bin")
+    val isWin = System.getProperty("os.name").lowercase().contains("win")
+    val cargoBin = file("${cargoHomeBin.absolutePath}/" + if (isWin) "cargo.exe" else "cargo")
+    val cargoCmd = if (cargoBin.exists()) cargoBin.absolutePath else "cargo"
+    val sep = System.getProperty("path.separator") ?: ":"
+    val curPath = System.getenv("PATH") ?: ""
+
+    environment("ANDROID_NDK_HOME", ndkDirPath)
+    environment("PATH", "${cargoHomeBin.absolutePath}$sep$curPath")
+
+    commandLine(
+        cargoCmd,
+        "ndk",
+        "-t", "arm64-v8a",
+        "-t", "armeabi-v7a",
+        "-o", outDir.absolutePath,
+        "build",
+        "--release"
+    )
+}
+
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("JniLibFolders")) {
+        dependsOn(buildRustAudioCore)
     }
 }
 
 kotlin {
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
+    jvmToolchain(17)
 }
 
-/*
- * NewPipeExtractor ships its own org.schabi.newpipe.extractor.utils.Utils, and
- * app/src/main/java carries a patched copy at the same package path (see that
- * file for why it exists). A debug build keeps project and library dex separate,
- * so the project copy simply wins at class-load time and the two coexist; a
- * release build merges every input into one dex set, where D8 rejects the
- * duplicate type outright ("Utils is defined multiple times"). So the library's
- * copy is stripped from its jar before it reaches dexing, leaving exactly one
- * definition of the class in the build.
- *
- * The artifact is resolved on its own and non-transitive purely to re-jar it;
- * the transitive dependencies it would otherwise have carried are declared by
- * hand in the dependencies block below, since dropping the module drops them too.
- */
-val newPipeExtractorRaw: Configuration by configurations.creating {
-    isTransitive = false
-    isCanBeConsumed = false
-}
-dependencies {
-    newPipeExtractorRaw("com.github.TeamNewPipe:NewPipeExtractor:v0.26.3")
-}
-val newPipeExtractorStripped = tasks.register<org.gradle.api.tasks.bundling.Jar>(
-    "stripNewPipeExtractorUtils"
-) {
-    archiveFileName.set("NewPipeExtractor-v0.26.3-noutils.jar")
-    destinationDirectory.set(layout.buildDirectory.dir("stripped-libs"))
-    from(provider { newPipeExtractorRaw.map { zipTree(it) } }) {
-        // The class itself, plus any nested or synthetic siblings the upstream
-        // compiler emitted alongside it, so nothing from the jar's Utils survives.
-        exclude("org/schabi/newpipe/extractor/utils/Utils.class")
-        exclude("org/schabi/newpipe/extractor/utils/Utils\$*.class")
+configurations.all {
+    resolutionStrategy {
+        force("com.github.TeamNewPipe:nanojson:c7a6c1c08d16b6d5ecded34758e6415e07be2166")
+    }
+    // Only exclude protobuf from runtime configs, not from KSP/annotation processor configs
+    // This prevents Hilt code generation from breaking
+    val name = this.name
+    val isProcessorConfig = name.contains("ksp", ignoreCase = true) ||
+        name.contains("kapt", ignoreCase = true) ||
+        name.contains("annotationProcessor", ignoreCase = true) ||
+        name.contains("classpath", ignoreCase = true)
+    if (!isProcessorConfig) {
+        exclude(group = "com.google.protobuf", module = "protobuf-java")
     }
 }
 
 dependencies {
-    implementation(project(":shared"))
-    implementation(project(":sharedUi"))
 
-    // ---- Compose (Material 3) ----
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
-    implementation(composeBom)
-    // Pinned above the BOM's 1.7.6: [IosOverscroll] uses OverscrollFactory,
-    // which that version doesn't have. Newer foundation alongside the BOM's
-    // older ui/material3 is a combination Compose supports deliberately —
-    // foundation depends on ui, not the reverse — and this exact pairing was
-    // already in effect (foundation was reaching 1.10.0 transitively through
-    // the liquid-glass library before that dependency was removed).
-    implementation("androidx.compose.foundation:foundation:1.10.0")
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.navigation:navigation-compose:2.8.5")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    // ProcessLifecycleOwner: whether the app is on screen, for the open-app count.
-    implementation("androidx.lifecycle:lifecycle-process:2.8.7")
-    // The scheduled check behind "Keep playlists updated"; see PlaylistSync.
-    implementation("androidx.work:work-runtime-ktx:2.10.1")
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    // Spotify's sign-in: client hints, the X-Requested-With allowlist and a
-    // document-start script, none of which the platform WebView API exposes.
-    implementation("androidx.webkit:webkit:1.14.0")
-    debugImplementation("androidx.compose.ui:ui-tooling")
 
-    // ---- Media playback: Media3 / ExoPlayer ----
-    implementation("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-session:1.11.1")
-    implementation("androidx.media3:media3-common:1.11.1")
-    implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
-    // The lyrics share's video: a canvas clip, blurred, with the card laid over it.
-    implementation("androidx.media3:media3-transformer:1.11.1")
-    implementation("androidx.media3:media3-effect:1.11.1")
-    // Audio is progressive, but Apple serves its motion artwork as HLS — this
-    // is what lets the animated sleeve play it. See CanvasArtworkPlayer.
-    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
-    // Source modules hand back manifests rather than files, and which kind is
-    // the backend's choice, not ours: the Tidal one served `.m3u8` until
-    // September 2026 and `.mpd` after it, for the same track and the same
-    // request. Without this artifact a DASH manifest is not merely unplayed —
-    // DefaultMediaSourceFactory cannot build a source for it, falls back to
-    // progressive, and the extractors try to sniff XML as audio
-    // (ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED). See withResolvedStreamType.
-    implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
-    // FFmpeg audio decoding for what the phone has no decoder of its own for:
-    // ALAC on every phone, and AC-4, E-AC-3 / AC-3 (Dolby Atmos music),
-    // TrueHD and DTS on phones without Dolby or DTS licensed in. Added as the
-    // *last* audio renderer in silenceSkippingRenderers, so a platform decoder
-    // still wins wherever one exists. No artifact: the extension's Java half is
-    // vendored under app/src/main/java/androidx/media3/decoder/ffmpeg, and
-    // libffmpegJNI.so under src/main/jniLibs is built from librempeg (the only
-    // FFmpeg line with an AC-4 decoder) by native/ffmpeg/build.sh. It needs
-    // media3-decoder, which media3-exoplayer already brings.
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.9.0")
 
-    // ---- Images: Coil 3 + Palette (dominant colors for the mesh gradient) ----
-    implementation("io.coil-kt.coil3:coil-compose:3.0.4")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
-    // Title logos are PNG, but artist signatures are usually SVG — without
-    // this Coil can't decode them (see ArtistSignatureRepository).
-    implementation("io.coil-kt.coil3:coil-svg:3.0.4")
-    // SF Symbols as Compose vectors, for the iOS-style settings and menus (as Convx uses).
-    // Without its own dependencies: it asks for Compose 1.12, which needs a newer Android
-    // Gradle plugin than this build, and the plain ImageVectors used here need nothing
-    // the app's own Compose doesn't already have.
-    implementation("com.github.cosmictaserdev-creator.Jetpack_SF_Symbols:sfsymbols-android:1.1.1") {
-        isTransitive = false
-    }
+
+  val composeBom = platform(libs.androidx.compose.bom)
+  implementation(composeBom)
+  androidTestImplementation(composeBom)
+
+  // Core Android dependencies
+  implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.lifecycle.runtime.ktx)
+  implementation(libs.androidx.activity.compose)
+  implementation("androidx.documentfile:documentfile:1.0.1")
+
+  // Arch Components
+  implementation(libs.androidx.lifecycle.runtime.compose)
+  implementation(libs.androidx.lifecycle.viewmodel.compose)
+
+  // Compose
+  implementation(libs.androidx.compose.ui)
+  implementation(libs.androidx.compose.ui.tooling.preview)
+  implementation(libs.androidx.compose.material3)
+  implementation("androidx.compose.material:material")
+  implementation("androidx.compose.material:material-icons-extended")
+  // Tooling
+  debugImplementation(libs.androidx.compose.ui.tooling)
+  // Instrumented tests
+  androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+  debugImplementation(libs.androidx.compose.ui.test.manifest)
+
+  // Local tests: jUnit, coroutines, Android runner
+  testImplementation(libs.junit)
+  testImplementation(libs.kotlinx.coroutines.test)
+
+  // Instrumented tests: jUnit rules and runners
+  androidTestImplementation(libs.androidx.test.core)
+  androidTestImplementation(libs.androidx.test.ext.junit)
+  androidTestImplementation(libs.androidx.test.runner)
+  androidTestImplementation(libs.androidx.test.espresso.core)
+
+  // Navigation
+  implementation(libs.androidx.navigation.compose)
+  implementation(libs.androidx.navigation3.ui)
+  implementation(libs.androidx.navigation3.runtime)
+  implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+
+  // Media3
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.exoplayer.hls)
+  implementation(libs.androidx.media3.exoplayer.dash)
+  implementation(libs.androidx.media3.session)
+  implementation(libs.androidx.media3.ui)
+  implementation(libs.androidx.media3.datasource.okhttp)
+
+  // Hilt
+  implementation(libs.hilt.android)
+  ksp(libs.hilt.compiler)
+  implementation(libs.androidx.hilt.navigation.compose)
+
+  // Room Database
+  implementation(libs.androidx.room.runtime)
+  implementation(libs.androidx.room.ktx)
+  ksp(libs.androidx.room.compiler)
+
+  // Coil
+  implementation(libs.coil.compose)
+
+  // YouTube Music Streaming Engine
+  implementation("com.github.maxrave-dev:PipePipeExtractor:c3139c584d")
+  implementation("com.github.maxrave-dev:BravePipeExtractor:v0.26.3")
+
+  // Networking
+  implementation("com.squareup.okhttp3:okhttp:4.12.0")
+  implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+  implementation("com.squareup.retrofit2:retrofit:2.9.0")
+  implementation("com.squareup.retrofit2:converter-gson:2.9.0")
+  implementation("androidx.work:work-runtime-ktx:2.9.0")
+  implementation("androidx.startup:startup-runtime:1.1.1")
+  implementation("org.json:json:20231013")
+  implementation("org.jsoup:jsoup:1.18.1")
+  implementation("net.openid:appauth:0.11.1")
+  
+  // Paging
+  implementation("androidx.paging:paging-compose:3.3.0")
+
+  // Cupertino Compose
+  implementation("io.github.alexzhirkevich:cupertino:0.1.0-alpha04")
+  implementation("io.github.alexzhirkevich:cupertino-adaptive:0.1.0-alpha04")
+  implementation("io.github.alexzhirkevich:cupertino-icons-extended:0.1.0-alpha04")
+
+  // Glassmorphism Blur
+  implementation(libs.haze)
+  implementation(libs.haze.materials)
+}
+dependencies {
     implementation("androidx.palette:palette-ktx:1.0.0")
-
-    // ---- Frosted glass / progressive blur (Telegram-style bars) ----
-    implementation("dev.chrisbanes.haze:haze:1.3.1")
-    implementation("dev.chrisbanes.haze:haze-materials:1.3.1")
-
-    // ---- QR encoding, for the party invite ----
-    // `core` only: the `android-core`/`zxing-android-embedded` artifacts bring
-    // a camera scanner and an Activity with it, and nothing here reads a code —
-    // a party is joined by tapping somebody else's link or typing six
-    // characters. This produces the bit matrix; the drawing is ours, in
-    // [com.music.bitchord.ui.components.QrCode], so the result is styled like
-    // the rest of the app rather than a stock black-and-white bitmap.
-    implementation("com.google.zxing:core:3.5.3")
-
-    // ---- Markdown rendering (release notes in the update dialog) ----
-    // Pure Compose, not an AndroidView wrapper — needed so the text composes
-    // correctly under the dialog's Haze blur.
-    implementation("com.halilibo.compose-richtext:richtext-ui-material3:0.20.0")
-    implementation("com.halilibo.compose-richtext:richtext-commonmark:0.20.0")
-
-    // ---- Innertube (YouTube Music) client: Ktor + kotlinx.serialization ----
-    // Ktor and serialization are held at InnerTubeX's versions (below) so the
-    // upgrade it forces is explicit rather than resolved behind our backs.
-    implementation("io.ktor:ktor-client-core:3.5.2")
-    implementation("io.ktor:ktor-client-okhttp:3.5.2")
-    implementation("io.ktor:ktor-client-content-negotiation:3.5.2")
-    implementation("io.ktor:ktor-serialization-kotlinx-json:3.5.2")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
-
-    // ---- Discord Rich Presence: the gateway is a WebSocket, so Ktor needs the plugin ----
-    implementation("io.ktor:ktor-client-websockets:3.5.2")
-
-    // ---- BitChord Connect: the phone is the WebSocket server the desktop app dials ----
-    implementation("io.ktor:ktor-server-cio:3.5.2")
-    implementation("io.ktor:ktor-server-websockets:3.5.2")
-
-    // ---- YouTube stream extraction: live-benchmarked client catalog + cipher tiers ----
-    implementation("com.github.MetrolistGroup.innertubex:innertubex-android:v0.14.0")
-
-    // ---- Stream resolution: NewPipe solves YouTube's signature + `n` throttling ----
-    // Pinned to v0.26.3, not the newer v0.26.4: v0.26.4's player-JS parser fails with
-    // "Could not parse deobfuscation function" on the current player build, which blocks
-    // WEB_REMIX's ciphered formats entirely. v0.26.3 solves the same signatures cleanly
-    // against the same player JS — confirmed side by side against PixelMusic-ref, which
-    // pins v0.26.3 and doesn't hit the parse failure.
-    //
-    // Consumed as a stripped jar rather than as the module, so its own
-    // Utils.class does not reach dexing. See newPipeExtractorStripped above; the
-    // transitive dependencies the module would have brought are listed here
-    // because dropping its artifact drops them too. If the version changes,
-    // re-derive this list with
-    //   ./gradlew :app:dependencies --configuration prodReleaseRuntimeClasspath
-    implementation(files(newPipeExtractorStripped))
-    implementation("com.github.TeamNewPipe:nanojson:e9d656ddb49a412a5a0a5d5ef20ca7ef09549996")
-    implementation("org.jsoup:jsoup:1.22.2")
-    implementation("com.google.code.findbugs:jsr305:3.0.2")
-    implementation("com.google.protobuf:protobuf-javalite:4.35.0")
-    implementation("org.mozilla:rhino:1.8.1")
-    implementation("org.mozilla:rhino-engine:1.8.1")
-
-    // ---- Auth/session storage ----
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
-
-    // ---- JS module execution: QuickJS VM for style source plugins ----
-    // Held at InnerTubeX's version; the same VM runs QuickJsExecutor's module sources.
-    implementation("io.github.dokar3:quickjs-kt-android:1.0.14")
-
-    // ---- SMB file shares: pure-Java SMB2/3 client (listing + streaming) ----
-    implementation("com.hierynomus:smbj:0.15.0")
-
-    // ---- Automix: on-device beat/downbeat model (Beat This!, MIT-licensed) ----
-    // onnxruntime-android 1.28.0 with libonnxruntime.so rebuilt from the same
-    // tag holding only the operators Automix's two models use: ~25 MB less per
-    // ABI than the published AAR, which carries every operator plus the WebGPU,
-    // NNAPI and XNNPACK providers. Its Java API and JNI library are the official
-    // ones. Rebuilt by native/onnxruntime/build.sh; rerun it when a model changes.
-    implementation(files("libs/onnxruntime-android-1.28.0-automix.aar"))
-
-    // ---- Casting: Google Cast sender + the route discovery it sits on ----
-    // The framework and the router only. media3-cast is left out on purpose:
-    // its CastPlayer hands the receiver whatever URI a MediaItem carries, and
-    // ours are `bitchord://` addresses that only the service's resolver can
-    // turn into a real stream — see [com.music.bitchord.playback.cast.CastPlayback].
-    implementation("com.google.android.gms:play-services-cast-framework:22.2.0")
-    implementation("androidx.mediarouter:mediarouter:1.8.1")
-
-    // ---- The watch app (wearos/): Data Layer state out, commands in ----
-    // See com.music.bitchord.wear.WearBridge. Rides on the Play services base
-    // the Cast framework already brings, so it adds very little.
-    implementation("com.google.android.gms:play-services-wearable:20.0.1")
-
-    // ---- Google Drive backup: the device's own Google sign-in ----
-    // See com.music.bitchord.data.backup.DriveAuth. Only the authorization
-    // client: Drive itself is three REST calls over OkHttp, which is far
-    // lighter than the google-api-services-drive client and its HTTP stack.
-    implementation("com.google.android.gms:play-services-auth:21.3.0")
-    // Opens the watch app after an update, so its install prompt is on screen.
-    implementation("androidx.wear:wear-remote-interactions:1.1.0")
-
-    // ---- "BitChord for Wear OS": the first install onto a watch ----
-    // Without the Play Store only ADB can install on a watch, so this phone is
-    // the ADB client, over the watch's Wireless debugging — see WatchInstaller.
-    // GPL-3.0/Apache-2.0 dual-licensed. Its own BouncyCastle (jdk15to18) is the
-    // same classes as the jdk18on one SMBJ already brings, so it is excluded;
-    // bcpkix supplies the certificate the ADB client identifies itself with.
-    implementation("com.github.MuntashirAkon:libadb-android:3.1.1") {
-        exclude(group = "org.bouncycastle")
-    }
-    implementation("org.conscrypt:conscrypt-android:2.5.3")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.85")
-
-    testImplementation("junit:junit:4.13.2")
-    // A real HTTP server for the addon tests. The addon protocol is entirely
-    // "what does this app send, and what does it do with what comes back", and
-    // a hand-rolled fake of the client would be a test of the fake. Pinned to
-    // the OkHttp version already on the runtime classpath.
-    testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
-    androidTestImplementation("androidx.test.ext:junit:1.3.0")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.2")
 }
 
-/*
- * A debug APK lands on the device uncompiled — `dumpsys package dexopt` reports
- * it as run-from-apk — so every launch verifies the whole app's classes at
- * runtime before a line of our code runs. Measured on the BlueStacks box, that
- * was about two seconds of every cold start and most of why the dev build felt
- * so much slower than a release one. `verify` is the cheapest filter that
- * removes it (~15s once per install), and unlike `speed` it leaves the debug
- * build debuggable exactly as before.
- *
- * Runs after `installDevDebug` from the command line. Android Studio's Run
- * button deploys on its own and never reaches this task, so from there run
- * `./gradlew verifyDevInstall` after installing.
- */
-val verifyDevInstall = tasks.register("verifyDevInstall") {
-    group = "install"
-    description = "Pre-verifies the installed dev build on every connected device."
-    val adb = androidComponents.sdkComponents.adb
+abstract class UrlCodecTransformFactory : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun createClassVisitor(
+        classContext: ClassContext,
+        nextClassVisitor: ClassVisitor
+    ): ClassVisitor {
+        return object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            override fun visitMethod(
+                access: Int,
+                name: String,
+                descriptor: String,
+                signature: String?,
+                exceptions: Array<out String>?
+            ): MethodVisitor {
+                val mv = super.visitMethod(access, name, descriptor, signature, exceptions)
+                return object : MethodVisitor(Opcodes.ASM9, mv) {
+                    override fun visitMethodInsn(
+                        opcode: Int,
+                        owner: String,
+                        methodName: String,
+                        methodDescriptor: String,
+                        isInterface: Boolean
+                    ) {
+                        if (opcode == Opcodes.INVOKESTATIC &&
+                            ((owner == "java/net/URLDecoder" && methodName == "decode") ||
+                                (owner == "java/net/URLEncoder" && methodName == "encode")) &&
+                            methodDescriptor == "(Ljava/lang/String;Ljava/nio/charset/Charset;)Ljava/lang/String;"
+                        ) {
+                            super.visitMethodInsn(
+                                Opcodes.INVOKEVIRTUAL,
+                                "java/nio/charset/Charset",
+                                "name",
+                                "()Ljava/lang/String;",
+                                false
+                            )
+                            super.visitMethodInsn(
+                                Opcodes.INVOKESTATIC,
+                                owner,
+                                methodName,
+                                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                                false
+                            )
+                        } else {
+                            super.visitMethodInsn(opcode, owner, methodName, methodDescriptor, isInterface)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun isInstrumentable(classData: ClassData): Boolean = true
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.instrumentation.transformClassesWith(
+            UrlCodecTransformFactory::class.java,
+            InstrumentationScope.ALL
+        ) {}
+        variant.instrumentation.setAsmFramesComputationMode(FramesComputationMode.COPY_FRAMES)
+    }
+}
+
+// Verifies built APKs under app/build/outputs/apk/ contain zero API-33 (String, Charset)
+// URLDecoder/URLEncoder references across every packaged DEX file.
+tasks.register("verifyApkDexUrlCodec") {
+    group = "verification"
+    description = "Scans built debug/release APK DEX method_ids for API-33 URLDecoder/URLEncoder(String, Charset) calls."
+    val apkOutputDir = layout.buildDirectory.dir("outputs/apk")
     doLast {
-        val adbPath = adb.get().asFile.absolutePath
-        val serials = ProcessBuilder(adbPath, "devices").start()
-            .inputStream.bufferedReader().readLines()
-            .drop(1)
-            .mapNotNull { line -> line.split('\t').takeIf { it.size == 2 && it[1] == "device" }?.get(0) }
-        serials.forEach { serial ->
-            logger.lifecycle("verifyDevInstall: compiling com.dev.bitchord on $serial")
-            ProcessBuilder(
-                adbPath, "-s", serial, "shell", "cmd", "package", "compile",
-                "-m", "verify", "-f", "com.dev.bitchord",
-            ).inheritIO().start().waitFor()
+        val apkRoot = apkOutputDir.get().asFile
+        val apks = apkRoot.walkTopDown().filter { it.isFile && it.extension == "apk" }.sortedBy { it.name }.toList()
+        if (apks.isEmpty()) {
+            throw GradleException("No built APKs found under ${apkRoot.absolutePath}. Run assembleDebug / assembleRelease first.")
         }
-    }
-}
-tasks.matching { it.name == "installDevDebug" }.configureEach { finalizedBy(verifyDevInstall) }
 
-/*
- * The watch app rides inside the phone app, so "BitChord for Wear OS" in
- * Settings can put it on a watch — or update it — with no computer involved.
- *
- * Each phone variant carries the watch build of the same flavor *and* build
- * type: the same package (dev with dev, prod with prod) and the same signing
- * key, which is what the Wearable Data Layer needs before the two will talk at
- * all. A SHA-256 travels with it, so the phone can tell the watch's build from
- * the one it carries even when the version numbers match.
- *
- * Costs a watch build per phone build; -Pbitchord.bundleWear=false skips it
- * for a quick local iteration (Settings then offers no install).
- */
-abstract class BundleWearApk : DefaultTask() {
-    @get:InputFiles
-    abstract val apks: ConfigurableFileCollection
+        val forbiddenTargets = setOf(
+            "Ljava/net/URLDecoder;.decode(Ljava/lang/String;Ljava/nio/charset/Charset;)Ljava/lang/String;",
+            "Ljava/net/URLEncoder;.encode(Ljava/lang/String;Ljava/nio/charset/Charset;)Ljava/lang/String;"
+        )
 
-    @get:OutputDirectory
-    abstract val outputDir: DirectoryProperty
-
-    @TaskAction
-    fun bundle() {
-        val out = outputDir.get().asFile.resolve("wear")
-        out.deleteRecursively()
-        out.mkdirs()
-        val apk = apks.asFileTree.matching { include("*.apk") }.files.singleOrNull()
-            ?: throw GradleException("Expected exactly one watch APK in ${apks.files}")
-        val target = out.resolve("BitChordWear.apk")
-        apk.copyTo(target, overwrite = true)
-        val digest = MessageDigest.getInstance("SHA-256")
-        target.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
+        fun readUleb128(buf: ByteBuffer): Int {
+            var result = 0
+            var shift = 0
             while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
+                val b = buf.get().toInt() and 0xFF
+                result = result or ((b and 0x7F) shl shift)
+                if ((b and 0x80) == 0) return result
+                shift += 7
             }
         }
-        out.resolve("BitChordWear.sha256").writeText(digest.digest().joinToString("") { "%02x".format(it) })
-    }
-}
 
-if (providers.gradleProperty("bitchord.bundleWear").orNull != "false" && findProject(":wearos") != null) {
-    androidComponents.onVariants { variant ->
-        val flavor = variant.productFlavors.firstOrNull { it.first == "env" }?.second ?: return@onVariants
-        val type = variant.buildType ?: return@onVariants
-        // The benchmark build has no watch counterpart.
-        if (type != "debug" && type != "release") return@onVariants
-        val cap = variant.name.replaceFirstChar { it.uppercase() }
-        val bundle = tasks.register<BundleWearApk>("bundleWearApk$cap") {
-            dependsOn(":wearos:assemble$cap")
-            apks.from(rootProject.layout.projectDirectory.dir("wearos/build/outputs/apk/$flavor/$type"))
-        }
-        variant.sources.assets?.addGeneratedSourceDirectory(bundle, BundleWearApk::outputDir)
-    }
-}
+        fun scanDex(bytes: ByteArray): List<String> {
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val strCount = buf.getInt(56)
+            val strOff = buf.getInt(60)
+            val typeCount = buf.getInt(64)
+            val typeOff = buf.getInt(68)
+            val protoCount = buf.getInt(72)
+            val protoOff = buf.getInt(76)
+            val methodCount = buf.getInt(88)
+            val methodOff = buf.getInt(92)
 
-base {
-    archivesName.set("VelvetAudio")
-}
-
-afterEvaluate {
-    tasks.matching { it.name == "assembleProdRelease" }.configureEach {
-        doLast {
-            val prodOutDir = layout.buildDirectory.dir("outputs/apk/prod/release").get().asFile
-            val builtApk = prodOutDir.listFiles()?.firstOrNull { it.extension == "apk" }
-            if (builtApk != null && builtApk.exists()) {
-                val targetDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
-                targetDir.mkdirs()
-                val targetApk = File(targetDir, "VelvetAudio.apk")
-                builtApk.copyTo(targetApk, overwrite = true)
-                logger.lifecycle("VelvetAudio Universal Release APK copied to: ${targetApk.absolutePath}")
+            val strings = Array(strCount) { i ->
+                val dataOff = buf.getInt(strOff + i * 4)
+                buf.position(dataOff)
+                readUleb128(buf)
+                val out = ByteArrayOutputStream()
+                while (true) {
+                    val b = buf.get().toInt() and 0xFF
+                    if (b == 0) break
+                    out.write(b)
+                }
+                String(out.toByteArray(), Charsets.UTF_8)
             }
-        }
-    }
-    tasks.matching { it.name == "assembleDevDebug" }.configureEach {
-        doLast {
-            val debugOutDir = layout.buildDirectory.dir("outputs/apk/dev/debug").get().asFile
-            val builtApk = debugOutDir.listFiles()?.firstOrNull { it.extension == "apk" }
-            if (builtApk != null && builtApk.exists()) {
-                val targetDir = layout.buildDirectory.dir("outputs/apk/debug").get().asFile
-                targetDir.mkdirs()
-                val targetApk = File(targetDir, "VelvetAudio-debug.apk")
-                builtApk.copyTo(targetApk, overwrite = true)
+            val types = Array(typeCount) { i -> strings[buf.getInt(typeOff + i * 4)] }
+            val protos = Array(protoCount) { i ->
+                val base = protoOff + i * 12
+                val ret = types[buf.getInt(base + 4)]
+                val paramsOff = buf.getInt(base + 8)
+                val params = if (paramsOff == 0) "" else buildString {
+                    val pCount = buf.getInt(paramsOff)
+                    for (p in 0 until pCount) {
+                        append(types[buf.getShort(paramsOff + 4 + p * 2).toInt() and 0xFFFF])
+                    }
+                }
+                "($params)$ret"
             }
+
+            val hits = mutableListOf<String>()
+            for (i in 0 until methodCount) {
+                val base = methodOff + i * 8
+                val classIdx = buf.getShort(base).toInt() and 0xFFFF
+                val protoIdx = buf.getShort(base + 2).toInt() and 0xFFFF
+                val nameIdx = buf.getInt(base + 4)
+                val sig = "${types[classIdx]}.${strings[nameIdx]}${protos[protoIdx]}"
+                if (sig in forbiddenTargets) hits += sig
+            }
+            return hits
+        }
+
+        for (apk in apks) {
+            var dexCount = 0
+            val violations = mutableListOf<String>()
+            ZipFile(apk).use { zip ->
+                val entries = zip.entries().asSequence()
+                    .filter { it.name.startsWith("classes") && it.name.endsWith(".dex") }
+                    .sortedBy { it.name }
+                    .toList()
+                for (entry in entries) {
+                    dexCount++
+                    val hits = zip.getInputStream(entry).use { scanDex(it.readBytes()) }
+                    hits.forEach { violations += "${entry.name}: $it" }
+                }
+            }
+            if (dexCount == 0) {
+                throw GradleException("APK ${apk.name} contained 0 DEX files.")
+            }
+            if (violations.isNotEmpty()) {
+                throw GradleException("Found API-33 URL codec calls in ${apk.name}: ${violations.joinToString()}")
+            }
+            logger.lifecycle("verifyApkDexUrlCodec: ${apk.name} ($dexCount DEX files) -> 0 API-33 URLDecoder/URLEncoder(String, Charset) calls.")
         }
     }
 }

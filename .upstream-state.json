@@ -1,0 +1,12 @@
+{
+  "obsidian": {
+    "repo": "Varun7009/Obsidian-Music",
+    "head_sha": "4fb343803a59d0837329b1170f4e1032d7decd79",
+    "latest_release_tag": "V3.5.4"
+  },
+  "bitchord": {
+    "repo": "TeamBitChord/BitChord",
+    "head_sha": "7709344e7a1210945693155a7d61649e04b7bb0e",
+    "latest_release_tag": "v1.12"
+  }
+}

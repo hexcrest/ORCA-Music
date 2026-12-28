@@ -1,0 +1,58 @@
+name: Android & Rust CI Build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*.*.*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ORCA
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+      - run: |
+          sdkmanager --install "ndk;27.3.13750724" "cmake;3.22.1" "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Install Rust & cargo-ndk
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - run: cargo install cargo-ndk --locked
+
+      - name: Run Rust Audio Core Unit Tests
+        run: cargo test --manifest-path rust-audio-core/Cargo.toml
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Keystore (if configured)
+        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
+        run: |
+          echo "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" | base64 -d > "${{ runner.temp }}/release-keystore.jks"
+          cat <<EOF > keystore.properties
+          storeFile=${{ runner.temp }}/release-keystore.jks
+          storePassword=${{ secrets.SIGNING_STORE_PASSWORD }}
+          keyAlias=${{ secrets.SIGNING_KEY_ALIAS }}
+          keyPassword=${{ secrets.SIGNING_KEY_PASSWORD }}
+          EOF
+
+      - name: Build Signed Release APKs
+        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Build Debug APK (unsigned CI check)
+        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 == '' }}
+        run: ./gradlew assembleDebug --no-daemon

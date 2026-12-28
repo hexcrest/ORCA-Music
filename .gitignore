@@ -1,31 +1,40 @@
 # Gradle & Build outputs
 .gradle/
-.kotlin/
 build/
-app/build/
 */build/
-captures/
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
 
-# Local & IDE config
+# Local configuration & signing secrets
 local.properties
-*.iml
+keystore.properties
+*.jks
+*.keystore
+
+# Kotlin & Native CMake/NDK build cache
+.kotlin/
+.externalNativeBuild/
+.cxx/
+*/.cxx/
+
+# IDE & OS files
 .idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.navigation/
+captures/
+*.hprof
 .DS_Store
 Thumbs.db
 
-# Keystores & Signing Secrets (NEVER commit release keys)
-*.jks
-*.keystore
-keystore.properties
+# Rust Native Build Targets & Output
+rust-audio-core/target/
+app/build/rustJniLibs/
 
-# Native / C++
-.cxx/
-.externalNativeBuild/
-
-# Android Studio / Profiler / Logs
-*.apk
-*.ap_
-*.aab
-*.dex
+# Logs & Built Packages
 *.log
-hs_err_pid*
+*.apk
+*.aab
+*.exe

@@ -1,21 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Compose owns all theming; this just gives an edge-to-edge, action-bar-free window. -->
-    <style name="Theme.BitChord" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
-    </style>
 
     <!--
-      Android Auto's colours for BitChord (manifest: com.google.android.gms.car.application.theme):
-      the car's highlights take BitChord's red. Only accents: Now Playing keeps the colours
-      Android Auto takes from each song's album artwork.
+        Base theme: android:Theme.DeviceDefault.NoActionBar — always available in AOSP,
+        no AppCompat required. Works perfectly for pure Jetpack Compose apps.
+        windowBackground #0E0E10 eliminates the white flash before Compose's first frame.
+        API-gated attributes (windowLightNavigationBar 27+, enforce*Contrast 29+) live in
+        the values-v27 / values-v29 resource folders.
     -->
-    <style name="Theme.BitChord.Car" parent="">
-        <item name="colorPrimary">@color/bitchord_red</item>
-        <item name="colorPrimaryDark">@color/bitchord_red</item>
-        <item name="colorAccent">@color/bitchord_red_light</item>
-        <item name="android:colorPrimary">@color/bitchord_red</item>
-        <item name="android:colorPrimaryDark">@color/bitchord_red</item>
-        <item name="android:colorAccent">@color/bitchord_red_light</item>
+    <style name="Theme.Orca" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/splash_background</item>
+        <item name="android:windowIsTranslucent">false</item>
+        <item name="android:statusBarColor">@color/splash_background</item>
+        <item name="android:navigationBarColor">@color/splash_background</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
+
 </resources>
