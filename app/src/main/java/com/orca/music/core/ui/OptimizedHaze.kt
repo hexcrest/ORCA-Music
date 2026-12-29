@@ -21,7 +21,7 @@ fun Modifier.optimizedHazeEffect(
 ): Modifier {
     if (com.orca.music.core.utils.PerformanceMode.isReducedEffects()) return this
     return backdropEffect(state, style) {
-        inputScale = HazeInputScale.Fixed(0.33f)
+        inputScale = HazeInputScale.Fixed(com.orca.music.core.utils.PerformanceMode.hazeInputScale())
         canDrawArea = { true }
         block?.invoke(this)
     }

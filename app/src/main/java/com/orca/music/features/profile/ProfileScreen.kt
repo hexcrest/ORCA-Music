@@ -264,6 +264,8 @@ fun ProfileScreen(
     var showAudioPipelineDialog by remember { mutableStateOf(false) }
     var showLyricsStyleDialog by remember { mutableStateOf(false) }
     var showTrackTransitionDialog by remember { mutableStateOf(false) }
+    var showDevicePerformanceDialog by remember { mutableStateOf(false) }
+    val deviceHardwareProfile by com.orca.music.core.utils.DevicePerformanceCalibrator.profile.collectAsStateWithLifecycle()
     val syncedLyrics by spotifyViewModel.userPreferencesManager.syncedLyricsFlow.collectAsStateWithLifecycle()
     val lyricsBlur by spotifyViewModel.userPreferencesManager.lyricsBlurFlow.collectAsStateWithLifecycle()
     val reducedEffects by spotifyViewModel.userPreferencesManager.reducedEffectsFlow.collectAsStateWithLifecycle()
@@ -1720,6 +1722,24 @@ fun ProfileScreen(
 
                             HorizontalDivider(color = OrcaChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
+                            // Device Hardware Performance Profile (Verified once per device, preserved across updates)
+                            val hwSummary = deviceHardwareProfile?.let { hw ->
+                                "${hw.tier.label} · ${hw.maxRefreshRateHz.toInt()} Hz · ${hw.ramLabel}"
+                            } ?: "Auto-calibrated for this device"
+                            SettingsRow(
+                                icon = Icons.Rounded.Memory,
+                                title = "Device Performance Profile",
+                                subtitle = hwSummary,
+                                onClick = {
+                                    if (deviceHardwareProfile == null) {
+                                        com.orca.music.core.utils.DevicePerformanceCalibrator.inspectHardware(context)
+                                    }
+                                    showDevicePerformanceDialog = true
+                                }
+                            )
+
+                            HorizontalDivider(color = OrcaChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+
                             // Safe Blur / Reduced Shaders for RenderThread / GPU stability
                             SettingsRow(
                                 icon = Icons.Rounded.Speed,
@@ -2536,6 +2556,65 @@ fun ProfileScreen(
                     tint = OrcaChrome.neutral(Color.White, LightModalStyle.selected),
                     modifier = Modifier.size(20.dp)
                 )
+            }
+        }
+
+        val currentHw = deviceHardwareProfile
+        com.orca.music.core.components.OrcaDialog(
+            visible = showDevicePerformanceDialog,
+            onDismissRequest = { showDevicePerformanceDialog = false },
+            title = "Device Performance Profile",
+            confirmText = "Re-Verify Hardware",
+            dismissText = "Close",
+            onConfirm = {
+                com.orca.music.core.utils.DevicePerformanceCalibrator.reverifyAndApply(
+                    context,
+                    spotifyViewModel.userPreferencesManager,
+                )
+                (context as? android.app.Activity)?.let {
+                    com.orca.music.core.utils.DevicePerformanceCalibrator.applyMaxRefreshRate(it)
+                }
+                showDevicePerformanceDialog = false
+            },
+            scrollableContent = true,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = currentHw?.tier?.summary ?: "Tailors refresh rate, blur scale, and transitions for this hardware.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OrcaChrome.neutral(Color(0xFFD1D5DB), Color(0xFF5F5B54)),
+                )
+                HorizontalDivider(color = OrcaChrome.ink.copy(alpha = 0.08f))
+                if (currentHw != null) {
+                    val rows = listOf(
+                        "Verified Tier" to currentHw.tier.label,
+                        "Processor" to "${currentHw.socModel} (${currentHw.cpuCores} cores)",
+                        "Memory" to "${currentHw.ramLabel}${if (currentHw.isLowRamDevice) " (Low-RAM)" else ""}",
+                        "GPU" to "${currentHw.gpuSummary} (${currentHw.gpuTier.label})",
+                        "Max Refresh Rate" to "${currentHw.maxRefreshRateHz.toInt()} Hz (Locked)",
+                        "Update Lock" to if (currentHw.calibratedOnce) "Active (preserved across updates)" else "Pending",
+                    )
+                    rows.forEach { (k, v) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = k,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = OrcaChrome.neutral(Color(0xFF9E9EA7), Color(0xFF5F5B54)),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = v,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = OrcaChrome.neutral(Color.White, LightModalStyle.title),
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
             }
         }
 

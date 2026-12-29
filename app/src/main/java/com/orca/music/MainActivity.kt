@@ -161,6 +161,8 @@ class MainActivity : ComponentActivity() {
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         enableEdgeToEdge()
+        com.orca.music.core.utils.DevicePerformanceCalibrator.applyMaxRefreshRate(this)
+        com.orca.music.core.utils.DevicePerformanceCalibrator.calibrateOnceIfNeeded(this, userPreferencesManager)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
@@ -254,6 +256,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        com.orca.music.core.utils.DevicePerformanceCalibrator.applyMaxRefreshRate(this)
         playbackController.playerUiVisible = true
         com.orca.music.core.sources.monochrome.MonochromeSessionManager.onAppForegrounded()
     }

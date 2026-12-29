@@ -155,11 +155,14 @@ internal fun rememberORCAGlassStyle(blurRadius: Dp = 25.dp): HazeStyle = remembe
 @Composable
 fun Modifier.orcaGlassEffect(hazeState: HazeState?, shape: Shape, blurRadius: Dp = 25.dp): Modifier {
     val style = rememberORCAGlassStyle(blurRadius)
+    val reduced = com.orca.music.core.utils.PerformanceMode.isReducedEffects()
     
     var modifier = this.clip(shape)
 
-    modifier = if (hazeState != null) {
-        modifier.backdropEffect(state = hazeState, style = style)
+    modifier = if (hazeState != null && !reduced) {
+        modifier.backdropEffect(state = hazeState, style = style) {
+            inputScale = dev.chrisbanes.haze.HazeInputScale.Fixed(com.orca.music.core.utils.PerformanceMode.hazeInputScale())
+        }
     } else {
         modifier.background(GlassFallbackColor)
     }
@@ -197,11 +200,12 @@ fun Modifier.orcaMinimalGlassEffect(
         )
     }
 
+    val reduced = com.orca.music.core.utils.PerformanceMode.isReducedEffects()
     var modifier = this.clip(shape)
 
-    modifier = if (hazeState != null) {
+    modifier = if (hazeState != null && !reduced) {
         modifier.backdropEffect(state = hazeState, style = style) {
-            inputScale = dev.chrisbanes.haze.HazeInputScale.Fixed(0.5f)
+            inputScale = dev.chrisbanes.haze.HazeInputScale.Fixed(com.orca.music.core.utils.PerformanceMode.hazeInputScale())
             blurEnabled = blurEnabledProvider()
             canDrawArea = { blurEnabledProvider() }
         }
@@ -228,11 +232,14 @@ fun Modifier.lightORCAGlassEffect(hazeState: HazeState?, shape: Shape, blurRadiu
             noiseFactor = 0.05f
         )
     }
+    val reduced = com.orca.music.core.utils.PerformanceMode.isReducedEffects()
     
     var modifier = this.clip(shape)
 
-    modifier = if (hazeState != null) {
-        modifier.backdropEffect(state = hazeState, style = style)
+    modifier = if (hazeState != null && !reduced) {
+        modifier.backdropEffect(state = hazeState, style = style) {
+            inputScale = dev.chrisbanes.haze.HazeInputScale.Fixed(com.orca.music.core.utils.PerformanceMode.hazeInputScale())
+        }
     } else {
         modifier.background(Color.White.copy(alpha = 0.15f))
     }

@@ -20,9 +20,13 @@ object PerformanceMode {
     internal fun isLowEndDevice(context: Context): Boolean {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memoryClass = am?.memoryClass ?: 256
+        val memInfo = ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+        val totalRamMb = memInfo.totalMem / (1024L * 1024L)
         return am?.isLowRamDevice == true ||
             Build.VERSION.SDK_INT <= Build.VERSION_CODES.R ||
-            memoryClass <= 192
+            memoryClass <= 192 ||
+            (totalRamMb in 1L..4_500L) ||
+            Runtime.getRuntime().availableProcessors() <= 4
     }
 
     fun init(context: Context) {
@@ -34,6 +38,8 @@ object PerformanceMode {
             else -> isLowEndDevice(context)
         }
     }
+
+    fun hazeInputScale(): Float = DevicePerformanceCalibrator.hazeInputScaleForCurrentTier()
 
     fun getMode(context: Context): Int =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getInt(KEY_MODE, MODE_AUTO)

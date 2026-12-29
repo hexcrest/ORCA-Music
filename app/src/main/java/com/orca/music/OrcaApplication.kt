@@ -102,10 +102,14 @@ class OrcaApplication : Application(), Configuration.Provider, ImageLoaderFactor
         val memCachePct = ImageCacheBudget.memoryCachePercent(totalSysMemMb, isLowRam)
         val diskCacheBytes = ImageCacheBudget.diskCacheBytes(availDiskBytes, isLowRam)
 
+        val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val decoderConcurrency = (cpuCores / 2).coerceIn(2, 4)
+        val enableCrossfadeMs = if (isLowRam || totalSysMemMb in 1L..4_600L) 0 else 120
+
         return ImageLoader.Builder(this)
             .okHttpClient(okHttpClient)
             .fetcherDispatcher(Dispatchers.IO.limitedParallelism(8))
-            .decoderDispatcher(Dispatchers.Default.limitedParallelism(4))
+            .decoderDispatcher(Dispatchers.Default.limitedParallelism(decoderConcurrency))
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(memCachePct)
@@ -119,7 +123,7 @@ class OrcaApplication : Application(), Configuration.Provider, ImageLoaderFactor
                     .build()
             }
             .respectCacheHeaders(false) // Aggressively cache CDN artwork
-            .crossfade(150)
+            .crossfade(enableCrossfadeMs)
             .allowHardware(!isLowRam)
             .build()
     }
