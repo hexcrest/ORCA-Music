@@ -102,6 +102,10 @@ fun CheckUpdateScreen(
         val sdf = SimpleDateFormat("d MMMM yyyy", Locale.ENGLISH)
         sdf.format(Date())
     }
+    val installedApkSizeDisplay = remember(context) {
+        val bytes = runCatching { java.io.File(context.applicationInfo.sourceDir).length() }.getOrDefault(0L)
+        if (bytes > 0L) "%.1f MB".format(Locale.ENGLISH, bytes / (1024.0 * 1024.0)) else "76.5 MB"
+    }
 
     val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
 
@@ -238,9 +242,14 @@ fun CheckUpdateScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            val versionDisplay = displayedInfo?.versionName ?: currentVersionName
-            val buildCodeDisplay = if (displayedInfo != null) "${displayedInfo.versionCode}" else "$currentVersionCode"
-            val sizeDisplay = displayedInfo?.size ?: "48.2 MB"
+            val versionDisplay = if (updateAvailable) availableInfo!!.versionName else currentVersionName
+            val buildCodeDisplay = if (updateAvailable) "${availableInfo!!.versionCode}" else "$currentVersionCode"
+            val sizeDisplay = if (updateAvailable) {
+                availableInfo?.size ?: installedApkSizeDisplay
+            } else {
+                displayedInfo?.takeIf { UpdateManager.compareSemVer(it.versionName, currentVersionName) == 0 }?.size
+                    ?: installedApkSizeDisplay
+            }
             val dateDisplay = displayedInfo?.releaseDate ?: currentDateStr
 
             InfoBullet(label = "ORCA version", value = versionDisplay)
@@ -372,9 +381,14 @@ fun CheckUpdateScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        val versionDisplay = displayedInfo?.versionName ?: currentVersionName
-                        val buildCodeDisplay = if (displayedInfo != null) "${displayedInfo.versionCode}" else "$currentVersionCode"
-                        val sizeDisplay = displayedInfo?.size ?: "48.2 MB"
+                        val versionDisplay = if (updateAvailable) availableInfo!!.versionName else currentVersionName
+                        val buildCodeDisplay = if (updateAvailable) "${availableInfo!!.versionCode}" else "$currentVersionCode"
+                        val sizeDisplay = if (updateAvailable) {
+                            availableInfo?.size ?: installedApkSizeDisplay
+                        } else {
+                            displayedInfo?.takeIf { UpdateManager.compareSemVer(it.versionName, currentVersionName) == 0 }?.size
+                                ?: installedApkSizeDisplay
+                        }
                         val dateDisplay = displayedInfo?.releaseDate ?: currentDateStr
 
                         InfoBullet(label = "ORCA version", value = versionDisplay)

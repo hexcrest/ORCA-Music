@@ -148,6 +148,7 @@ class UpdateManager @Inject constructor(
         private const val PREFS_NAME = "orca_updater_prefs"
         private const val KEY_CACHED_UPDATE_INFO = "cached_update_info_json"
         private const val KEY_DOWNLOADED_APK_VERSION_CODE = "downloaded_apk_version_code"
+        private const val KEY_DOWNLOADED_APK_VERSION_NAME = "downloaded_apk_version_name"
         private const val KEY_DOWNLOADED_APK_SHA256 = "downloaded_apk_sha256"
         private const val KEY_AUTO_CHECK_ENABLED = "auto_check_updates_enabled"
         private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_check_ms"
@@ -226,15 +227,44 @@ class UpdateManager @Inject constructor(
         try {
             // Older versions staged the APK in external cache.
             context.externalCacheDir?.let { File(it, "update.apk").delete() }
+            val apkFile = getDownloadedApkFile()
             val downloadedCode = prefs.getInt(KEY_DOWNLOADED_APK_VERSION_CODE, -1)
-            if (downloadedCode != -1 && currentVersionCode >= downloadedCode) {
-                val apkFile = getDownloadedApkFile()
+            val downloadedName = prefs.getString(KEY_DOWNLOADED_APK_VERSION_NAME, null)
+            val cachedName = runCatching {
+                prefs.getString(KEY_CACHED_UPDATE_INFO, null)?.takeIf { it.isNotBlank() }?.let {
+                    gson.parseUpdateInfo(it).versionName
+                }
+            }.getOrNull()
+            val currentName = com.orca.music.BuildConfig.VERSION_NAME
+
+            var alreadyInstalled = downloadedCode != -1 && currentVersionCode >= downloadedCode
+            if (!alreadyInstalled && !downloadedName.isNullOrBlank()) {
+                alreadyInstalled = compareSemVer(downloadedName, currentName) <= 0
+            }
+            if (!alreadyInstalled && !cachedName.isNullOrBlank() && downloadedCode != -1) {
+                alreadyInstalled = compareSemVer(cachedName, currentName) <= 0
+            }
+            if (!alreadyInstalled && apkFile.exists() && apkFile.length() > 0) {
+                @Suppress("DEPRECATION")
+                val archive = runCatching {
+                    context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+                }.getOrNull()
+                if (archive != null) {
+                    val archiveCode = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(archive)
+                    val archiveName = archive.versionName
+                    alreadyInstalled = archiveCode <= currentVersionCode.toLong() ||
+                        (!archiveName.isNullOrBlank() && compareSemVer(archiveName, currentName) <= 0)
+                }
+            }
+
+            if (alreadyInstalled) {
                 if (apkFile.exists()) {
                     apkFile.delete()
-                    OrcaLog.d("UpdateManager", "Cleaned up downloaded update.apk for installed version $currentVersionCode")
+                    OrcaLog.d("UpdateManager", "Cleaned up downloaded update.apk for installed version $currentVersionCode ($currentName)")
                 }
                 prefs.edit()
                     .remove(KEY_DOWNLOADED_APK_VERSION_CODE)
+                    .remove(KEY_DOWNLOADED_APK_VERSION_NAME)
                     .remove(KEY_DOWNLOADED_APK_SHA256)
                     .apply()
             }
@@ -244,14 +274,19 @@ class UpdateManager @Inject constructor(
     }
 
     init {
+        cleanupInstalledApk(com.orca.music.BuildConfig.VERSION_CODE)
         try {
             val cachedJson = prefs.getString(KEY_CACHED_UPDATE_INFO, null)
             if (!cachedJson.isNullOrBlank()) {
                 val parsed = gson.parseUpdateInfo(cachedJson)
                 _latestInfo.value = parsed
                 val apkFile = getDownloadedApkFile()
-                if (isDownloadedApkReady(parsed.versionCode, parsed.sha256)) {
+                if (compareSemVer(parsed.versionName, com.orca.music.BuildConfig.VERSION_NAME) > 0 &&
+                    isDownloadedApkReady(parsed.versionCode, parsed.sha256)
+                ) {
                     _updateState.value = UpdateState.Downloaded(parsed, apkFile)
+                } else {
+                    _updateState.value = UpdateState.Idle
                 }
             }
         } catch (_: Exception) {}
@@ -357,16 +392,20 @@ class UpdateManager @Inject constructor(
         val assets = root.optJSONArray("assets") ?: org.json.JSONArray()
         var arm64Url: String? = null
         var arm64Name: String? = null
+        var arm64Size = 0L
         var universalUrl: String? = null
         var universalName: String? = null
+        var universalSize = 0L
         var fallbackApkUrl: String? = null
         var fallbackApkName: String? = null
+        var fallbackApkSize = 0L
         var shaSumsUrl: String? = null
 
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.optString("name", "")
             val url = asset.optString("browser_download_url", "")
+            val sizeBytes = asset.optLong("size", 0L)
             if (name.isBlank() || url.isBlank()) continue
             when {
                 name.equals("SHA256SUMS.txt", ignoreCase = true) -> shaSumsUrl = url
@@ -375,14 +414,17 @@ class UpdateManager @Inject constructor(
                         name.contains("arm64-v8a", ignoreCase = true) -> {
                             arm64Url = url
                             arm64Name = name
+                            arm64Size = sizeBytes
                         }
                         name.contains("universal", ignoreCase = true) -> {
                             universalUrl = url
                             universalName = name
+                            universalSize = sizeBytes
                         }
                         fallbackApkUrl == null -> {
                             fallbackApkUrl = url
                             fallbackApkName = name
+                            fallbackApkSize = sizeBytes
                         }
                     }
                 }
@@ -390,27 +432,40 @@ class UpdateManager @Inject constructor(
         }
 
         val prefersArm64 = Build.SUPPORTED_ABIS.any { it.equals("arm64-v8a", ignoreCase = true) }
-        val chosenUrl = if (prefersArm64) {
-            arm64Url ?: universalUrl ?: fallbackApkUrl
+        val chosenUrl: String
+        val chosenName: String
+        val chosenSize: Long
+        if (prefersArm64) {
+            when {
+                arm64Url != null && arm64Name != null -> { chosenUrl = arm64Url; chosenName = arm64Name; chosenSize = arm64Size }
+                universalUrl != null && universalName != null -> { chosenUrl = universalUrl; chosenName = universalName; chosenSize = universalSize }
+                fallbackApkUrl != null && fallbackApkName != null -> { chosenUrl = fallbackApkUrl; chosenName = fallbackApkName; chosenSize = fallbackApkSize }
+                else -> return null
+            }
         } else {
-            universalUrl ?: fallbackApkUrl ?: arm64Url
-        } ?: return null
-        val chosenName = if (prefersArm64) {
-            arm64Name ?: universalName ?: fallbackApkName
-        } else {
-            universalName ?: fallbackApkName ?: arm64Name
-        } ?: return null
+            when {
+                universalUrl != null && universalName != null -> { chosenUrl = universalUrl; chosenName = universalName; chosenSize = universalSize }
+                fallbackApkUrl != null && fallbackApkName != null -> { chosenUrl = fallbackApkUrl; chosenName = fallbackApkName; chosenSize = fallbackApkSize }
+                arm64Url != null && arm64Name != null -> { chosenUrl = arm64Url; chosenName = arm64Name; chosenSize = arm64Size }
+                else -> return null
+            }
+        }
 
+        val formattedSize = if (chosenSize > 0L) {
+            java.util.Locale.ENGLISH.let { "%.1f MB".format(it, chosenSize / (1024.0 * 1024.0)) }
+        } else null
         val expectedSha = shaSumsUrl?.let { fetchExpectedSha256(it, chosenName) }
-        val normalizedJson = org.json.JSONObject()
+        val normalizedObj = org.json.JSONObject()
             .put("versionCode", computeMonotonicVersionCode(versionName, currentVersionCode))
             .put("versionName", versionName)
             .put("downloadUrl", chosenUrl)
             .put("sha256", expectedSha ?: "")
             .put("releaseNotes", bodyText)
             .put("releaseDate", publishedAt)
-            .toString()
-        return gson.parseUpdateInfo(normalizedJson)
+        if (formattedSize != null) {
+            normalizedObj.put("size", formattedSize)
+        }
+        return gson.parseUpdateInfo(normalizedObj.toString())
     }
 
     private fun computeMonotonicVersionCode(versionName: String, currentVersionCode: Int): Int {
@@ -529,6 +584,7 @@ class UpdateManager @Inject constructor(
                 // Persist downloaded APK version and SHA for cross-navigation and cross-session persistence
                 prefs.edit()
                     .putInt(KEY_DOWNLOADED_APK_VERSION_CODE, updateInfo.versionCode)
+                    .putString(KEY_DOWNLOADED_APK_VERSION_NAME, updateInfo.versionName)
                     .putString(KEY_DOWNLOADED_APK_SHA256, expectedSha)
                     .apply()
 
