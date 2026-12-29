@@ -68,6 +68,7 @@ internal fun Modifier.backdropSource(
     previewRefreshMs: Long = 120L,
     previewAllowed: () -> Boolean = { true },
 ): Modifier = composed {
+    if (com.orca.music.core.utils.PerformanceMode.isReducedEffects()) return@composed this
     val native = nativeBackdrop()
     val primary = if (native) this.hazeSource(state, zIndex = zIndex) else this
     if (native && !retainPreview) return@composed primary
@@ -140,6 +141,15 @@ internal fun Modifier.backdropEffect(
     useStyleFallback: Boolean = false,
     block: (HazeEffectScope.() -> Unit)? = null,
 ): Modifier = composed {
+    if (com.orca.music.core.utils.PerformanceMode.isReducedEffects()) {
+        val fallbackColor = style.fallbackTint.color.takeIf { it != Color.Unspecified && it.alpha > 0f }
+            ?: style.backgroundColor.takeIf { it != Color.Unspecified && it.alpha > 0f }
+            ?: Color(0xEA161820)
+        return@composed this.drawWithContent {
+            drawRect(fallbackColor)
+            drawContent()
+        }
+    }
     if (nativeBackdrop()) return@composed this.hazeEffect(state, style) {
         if (!useStyleFallback) fallbackTint = HazeTint(Color(0xE61A1C24))
         block?.invoke(this)

@@ -29,6 +29,25 @@ enum class DevicePerformanceTier(val label: String, val summary: String) {
     LITE("Lite Smooth", "Static frosted UI, shaders off & maximum frame pacing"),
 }
 
+enum class PerformanceProfileSelection(val label: String, val description: String) {
+    AUTO("Auto (Recommended)", "Detects CPU, RAM, GPU & Max Hz once for this device and locks across updates"),
+    MANUAL_ULTRA("Manual · Ultra", "Full glass blur, dynamic shaders, lyrics blur & max refresh rate"),
+    MANUAL_BALANCED("Manual · Balanced", "Downscaled fast blur, smooth slide transitions & max refresh rate"),
+    MANUAL_LITE("Manual · Butter Smooth", "Blur & heavy shaders off for lag-free 60–144 FPS on every device");
+
+    fun fixedTierOrNull(): DevicePerformanceTier? = when (this) {
+        AUTO -> null
+        MANUAL_ULTRA -> DevicePerformanceTier.ULTRA
+        MANUAL_BALANCED -> DevicePerformanceTier.BALANCED
+        MANUAL_LITE -> DevicePerformanceTier.LITE
+    }
+
+    companion object {
+        fun fromName(raw: String?): PerformanceProfileSelection =
+            entries.firstOrNull { it.name == raw } ?: AUTO
+    }
+}
+
 data class DeviceHardwareProfile(
     val socModel: String,
     val cpuCores: Int,
@@ -66,12 +85,19 @@ object DevicePerformanceCalibrator {
     private const val KEY_CALIBRATION_DONE = "calibration_done"
     private const val KEY_CALIBRATED_SIGNATURE = "calibrated_signature"
     private const val KEY_CALIBRATED_TIER = "calibrated_tier"
+    private const val KEY_SELECTION_MODE = "performance_selection_mode"
     private const val KEY_CACHED_GPU_RENDERER = "cached_gpu_renderer"
     private const val KEY_CACHED_GPU_VENDOR = "cached_gpu_vendor"
     private const val KEY_CACHED_MAX_HZ = "cached_max_hz"
 
     private val _profile = MutableStateFlow<DeviceHardwareProfile?>(null)
     val profile: StateFlow<DeviceHardwareProfile?> = _profile.asStateFlow()
+
+    private val _selectionMode = MutableStateFlow(PerformanceProfileSelection.AUTO)
+    val selectionMode: StateFlow<PerformanceProfileSelection> = _selectionMode.asStateFlow()
+
+    private val _effectiveTier = MutableStateFlow(DevicePerformanceTier.BALANCED)
+    val effectiveTier: StateFlow<DevicePerformanceTier> = _effectiveTier.asStateFlow()
 
     internal fun classifyGpu(renderer: String, vendor: String): GpuTier {
         val r = renderer.lowercase()
@@ -128,11 +154,10 @@ object DevicePerformanceCalibrator {
         return "${Build.MANUFACTURER}|${Build.MODEL}|${Build.BOARD}|$socModel|$roundedRam"
     }
 
-    internal fun hazeInputScaleForCurrentTier(): Float = when (_profile.value?.tier) {
+    internal fun hazeInputScaleForCurrentTier(): Float = when (_effectiveTier.value) {
         DevicePerformanceTier.ULTRA -> 0.35f
-        DevicePerformanceTier.BALANCED -> 0.25f
-        DevicePerformanceTier.LITE -> 0.20f
-        null -> 0.30f
+        DevicePerformanceTier.BALANCED -> 0.22f
+        DevicePerformanceTier.LITE -> 0.18f
     }
 
     fun inspectHardware(context: Context): DeviceHardwareProfile {
@@ -210,6 +235,13 @@ object DevicePerformanceCalibrator {
         val hardware = inspectHardware(app)
         val alreadyDone = prefs.getBoolean(KEY_CALIBRATION_DONE, false)
         val savedSignature = prefs.getString(KEY_CALIBRATED_SIGNATURE, null)
+        val selection = PerformanceProfileSelection.fromName(prefs.getString(KEY_SELECTION_MODE, null))
+        _selectionMode.value = selection
+        _effectiveTier.value = selection.fixedTierOrNull() ?: hardware.tier
+
+        if (selection != PerformanceProfileSelection.AUTO) {
+            return hardware
+        }
 
         if (!shouldRunInitialCalibration(alreadyDone, savedSignature, hardware.deviceSignature)) {
             return hardware
@@ -233,8 +265,33 @@ object DevicePerformanceCalibrator {
     }
 
     /**
+     * Switches between Automatic device calibration and Manual performance tiers, persisting
+     * the choice cleanly across all app updates.
+     */
+    fun setPerformanceSelection(
+        context: Context,
+        prefsManager: UserPreferencesManager,
+        selection: PerformanceProfileSelection,
+    ): DeviceHardwareProfile {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PROFILE_PREFS, Context.MODE_PRIVATE)
+        val hardware = inspectHardware(app)
+        val targetTier = selection.fixedTierOrNull() ?: hardware.tier
+        _selectionMode.value = selection
+        _effectiveTier.value = targetTier
+        applyTierSettings(app, prefsManager, targetTier)
+        prefs.edit()
+            .putString(KEY_SELECTION_MODE, selection.name)
+            .putBoolean(KEY_CALIBRATION_DONE, true)
+            .putString(KEY_CALIBRATED_SIGNATURE, hardware.deviceSignature)
+            .putString(KEY_CALIBRATED_TIER, targetTier.name)
+            .apply()
+        return hardware.copy(calibratedOnce = true).also { _profile.value = it }
+    }
+
+    /**
      * Explicit user-triggered re-verification from Settings. Re-probes hardware and re-applies
-     * the optimal preset for the current device.
+     * the Auto preset for the current device.
      */
     fun reverifyAndApply(
         context: Context,
@@ -243,10 +300,12 @@ object DevicePerformanceCalibrator {
         val app = context.applicationContext
         app.getSharedPreferences(PROFILE_PREFS, Context.MODE_PRIVATE)
             .edit()
+            .putString(KEY_SELECTION_MODE, PerformanceProfileSelection.AUTO.name)
             .remove(KEY_CACHED_GPU_RENDERER)
             .remove(KEY_CACHED_GPU_VENDOR)
             .remove(KEY_CALIBRATION_DONE)
             .apply()
+        _selectionMode.value = PerformanceProfileSelection.AUTO
         return calibrateOnceIfNeeded(app, prefsManager)
     }
 

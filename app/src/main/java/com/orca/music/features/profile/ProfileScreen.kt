@@ -266,6 +266,8 @@ fun ProfileScreen(
     var showTrackTransitionDialog by remember { mutableStateOf(false) }
     var showDevicePerformanceDialog by remember { mutableStateOf(false) }
     val deviceHardwareProfile by com.orca.music.core.utils.DevicePerformanceCalibrator.profile.collectAsStateWithLifecycle()
+    val performanceSelection by com.orca.music.core.utils.DevicePerformanceCalibrator.selectionMode.collectAsStateWithLifecycle()
+    val effectivePerformanceTier by com.orca.music.core.utils.DevicePerformanceCalibrator.effectiveTier.collectAsStateWithLifecycle()
     val syncedLyrics by spotifyViewModel.userPreferencesManager.syncedLyricsFlow.collectAsStateWithLifecycle()
     val lyricsBlur by spotifyViewModel.userPreferencesManager.lyricsBlurFlow.collectAsStateWithLifecycle()
     val reducedEffects by spotifyViewModel.userPreferencesManager.reducedEffectsFlow.collectAsStateWithLifecycle()
@@ -1722,13 +1724,21 @@ fun ProfileScreen(
 
                             HorizontalDivider(color = OrcaChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
-                            // Device Hardware Performance Profile (Verified once per device, preserved across updates)
-                            val hwSummary = deviceHardwareProfile?.let { hw ->
-                                "${hw.tier.label} · ${hw.maxRefreshRateHz.toInt()} Hz · ${hw.ramLabel}"
-                            } ?: "Auto-calibrated for this device"
+                            // Device Hardware Performance Profile (Auto + Manual, persisted per device across updates)
+                            val hwSummary = buildString {
+                                val modeTag = if (performanceSelection == com.orca.music.core.utils.PerformanceProfileSelection.AUTO) {
+                                    "Auto · ${effectivePerformanceTier.label}"
+                                } else {
+                                    performanceSelection.label
+                                }
+                                append(modeTag)
+                                deviceHardwareProfile?.let { hw ->
+                                    append(" · ${hw.maxRefreshRateHz.toInt()} Hz · ${hw.ramLabel}")
+                                }
+                            }
                             SettingsRow(
                                 icon = Icons.Rounded.Memory,
-                                title = "Device Performance Profile",
+                                title = "Performance Mode",
                                 subtitle = hwSummary,
                                 onClick = {
                                     if (deviceHardwareProfile == null) {
@@ -2562,14 +2572,21 @@ fun ProfileScreen(
             }
         }
 
-        val currentHw = deviceHardwareProfile
-        com.orca.music.core.components.OrcaDialog(
+        PerformanceModeDialog(
             visible = showDevicePerformanceDialog,
-            onDismissRequest = { showDevicePerformanceDialog = false },
-            title = "Device Performance Profile",
-            confirmText = "Re-Verify Hardware",
-            dismissText = "Close",
-            onConfirm = {
+            currentHw = deviceHardwareProfile,
+            performanceSelection = performanceSelection,
+            onSelectMode = { option ->
+                com.orca.music.core.utils.DevicePerformanceCalibrator.setPerformanceSelection(
+                    context,
+                    spotifyViewModel.userPreferencesManager,
+                    option,
+                )
+                (context as? android.app.Activity)?.let {
+                    com.orca.music.core.utils.DevicePerformanceCalibrator.applyMaxRefreshRate(it)
+                }
+            },
+            onReverifyAuto = {
                 com.orca.music.core.utils.DevicePerformanceCalibrator.reverifyAndApply(
                     context,
                     spotifyViewModel.userPreferencesManager,
@@ -2577,49 +2594,9 @@ fun ProfileScreen(
                 (context as? android.app.Activity)?.let {
                     com.orca.music.core.utils.DevicePerformanceCalibrator.applyMaxRefreshRate(it)
                 }
-                showDevicePerformanceDialog = false
             },
-            scrollableContent = true,
-        ) {
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = currentHw?.tier?.summary ?: "Tailors refresh rate, blur scale, and transitions for this hardware.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OrcaChrome.neutral(Color(0xFFD1D5DB), Color(0xFF5F5B54)),
-                )
-                HorizontalDivider(color = OrcaChrome.ink.copy(alpha = 0.08f))
-                if (currentHw != null) {
-                    val rows = listOf(
-                        "Verified Tier" to currentHw.tier.label,
-                        "Processor" to "${currentHw.socModel} (${currentHw.cpuCores} cores)",
-                        "Memory" to "${currentHw.ramLabel}${if (currentHw.isLowRamDevice) " (Low-RAM)" else ""}",
-                        "GPU" to "${currentHw.gpuSummary} (${currentHw.gpuTier.label})",
-                        "Max Refresh Rate" to "${currentHw.maxRefreshRateHz.toInt()} Hz (Locked)",
-                        "Update Lock" to if (currentHw.calibratedOnce) "Active (preserved across updates)" else "Pending",
-                    )
-                    rows.forEach { (k, v) ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = k,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = OrcaChrome.neutral(Color(0xFF9E9EA7), Color(0xFF5F5B54)),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = v,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = OrcaChrome.neutral(Color.White, LightModalStyle.title),
-                                maxLines = 2,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+            onDismiss = { showDevicePerformanceDialog = false },
+        )
 
         com.orca.music.core.components.OrcaDialog(
             visible = showOutputPrecisionDialog,
@@ -3709,6 +3686,107 @@ private fun ReverbSettingSliderRow(
             ),
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+private fun PerformanceModeDialog(
+    visible: Boolean,
+    currentHw: com.orca.music.core.utils.DeviceHardwareProfile?,
+    performanceSelection: com.orca.music.core.utils.PerformanceProfileSelection,
+    onSelectMode: (com.orca.music.core.utils.PerformanceProfileSelection) -> Unit,
+    onReverifyAuto: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    com.orca.music.core.components.OrcaDialog(
+        visible = visible,
+        onDismissRequest = onDismiss,
+        title = "Performance Mode",
+        confirmText = "Re-Verify Auto",
+        dismissText = "Done",
+        onConfirm = onReverifyAuto,
+        scrollableContent = true,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (currentHw != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(OrcaChrome.neutral(Color(0xFF1F2028), LightModalStyle.disabled))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val rows = listOf(
+                        "Processor" to "${currentHw.socModel} (${currentHw.cpuCores} cores)",
+                        "Memory" to "${currentHw.ramLabel}${if (currentHw.isLowRamDevice) " (Low-RAM)" else ""}",
+                        "GPU" to "${currentHw.gpuSummary} (${currentHw.gpuTier.label})",
+                        "Max Refresh Rate" to "${currentHw.maxRefreshRateHz.toInt()} Hz (Locked)",
+                        "Update Lock" to "Preserved across updates",
+                    )
+                    rows.forEach { (k, v) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = k,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                color = OrcaChrome.neutral(Color(0xFF9E9EA7), Color(0xFF5F5B54)),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = v,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                                color = OrcaChrome.neutral(Color.White, LightModalStyle.title),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "Choose Automatic device tuning or override manually for this device:",
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = OrcaChrome.neutral(Color(0xFFD1D5DB), Color(0xFF5F5B54)),
+            )
+            com.orca.music.core.utils.PerformanceProfileSelection.entries.forEach { option ->
+                val isSelected = performanceSelection == option
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) OrcaChrome.neutral(Color(0xFF282A36), LightModalStyle.disabled) else Color.Transparent)
+                        .clickable { onSelectMode(option) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        val titleLabel = if (option == com.orca.music.core.utils.PerformanceProfileSelection.AUTO && currentHw != null) {
+                            "Auto (${currentHw.tier.label})"
+                        } else {
+                            option.label
+                        }
+                        Text(
+                            text = titleLabel,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+                            color = OrcaChrome.neutral(Color.White, LightModalStyle.title),
+                        )
+                        Text(
+                            text = option.description,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = OrcaChrome.neutral(Color(0xFF9E9EA7), Color(0xFF5F5B54)),
+                        )
+                    }
+                    RadioButton(
+                        selected = isSelected,
+                        onClick = null,
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -540,8 +540,8 @@ fun ORCAApp(
     fun currentDockEntry() = dockEntryMode(classicDock, tabsPresent, classicExpanded, scrollCompact)
     val hazeState = remember { HazeState() }
     val frozenPlayerGlass = remember(currentRoute, hasTrack) { FrozenPlayerGlass() }
-    val canPreparePlayerGlass by remember(hasTrack, morphController) {
-        androidx.compose.runtime.derivedStateOf { hasTrack && !morphController.isVisible }
+    val canPreparePlayerGlass by remember(hasTrack, morphController, reducedEffects) {
+        androidx.compose.runtime.derivedStateOf { !reducedEffects && hasTrack && !morphController.isVisible }
     }
 
     LaunchedEffect(isPlayerMaximizedByVm, hasTrack) {

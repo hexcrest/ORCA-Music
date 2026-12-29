@@ -89,4 +89,17 @@ class DevicePerformanceCalibratorTest {
         // Restored prefs onto different phone hardware -> re-calibrate cleanly for the new phone
         assertTrue(DevicePerformanceCalibrator.shouldRunInitialCalibration(true, deviceSig, differentDeviceSig))
     }
+
+    @Test
+    fun `PerformanceProfileSelection resolves auto and manual overrides cleanly`() {
+        assertEquals(PerformanceProfileSelection.AUTO, PerformanceProfileSelection.fromName(null))
+        assertEquals(PerformanceProfileSelection.AUTO, PerformanceProfileSelection.fromName("AUTO"))
+        assertEquals(PerformanceProfileSelection.MANUAL_ULTRA, PerformanceProfileSelection.fromName("MANUAL_ULTRA"))
+        assertEquals(PerformanceProfileSelection.MANUAL_BALANCED, PerformanceProfileSelection.fromName("MANUAL_BALANCED"))
+        assertEquals(PerformanceProfileSelection.MANUAL_LITE, PerformanceProfileSelection.fromName("MANUAL_LITE"))
+        assertEquals(null, PerformanceProfileSelection.AUTO.fixedTierOrNull())
+        assertEquals(DevicePerformanceTier.ULTRA, PerformanceProfileSelection.MANUAL_ULTRA.fixedTierOrNull())
+        assertEquals(DevicePerformanceTier.BALANCED, PerformanceProfileSelection.MANUAL_BALANCED.fixedTierOrNull())
+        assertEquals(DevicePerformanceTier.LITE, PerformanceProfileSelection.MANUAL_LITE.fixedTierOrNull())
+    }
 }

@@ -110,6 +110,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -391,6 +392,7 @@ private val LIGHT_MODE_LOGO_MATRIX_VALUES = floatArrayOf(
 fun AnimatedOrcaLogo(
     modifier: Modifier = Modifier,
     @Suppress("UNUSED_PARAMETER") lightMode: Boolean = false,
+    pauseAnimation: Boolean = false,
 ) {
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
         androidx.compose.ui.viewinterop.AndroidView(
@@ -408,12 +410,7 @@ fun AnimatedOrcaLogo(
                         setImageDrawable(drawable)
                         if (drawable is android.graphics.drawable.AnimatedImageDrawable) {
                             drawable.repeatCount = android.graphics.drawable.AnimatedImageDrawable.REPEAT_INFINITE
-                            drawable.registerAnimationCallback(object : android.graphics.drawable.Animatable2.AnimationCallback() {
-                                override fun onAnimationEnd(d: android.graphics.drawable.Drawable?) {
-                                    (d as? android.graphics.drawable.AnimatedImageDrawable)?.start()
-                                }
-                            })
-                            drawable.start()
+                            if (!pauseAnimation) drawable.start()
                         }
                     } catch (e: Throwable) {
                         setImageResource(com.orca.music.R.raw.logo_animated)
@@ -422,8 +419,12 @@ fun AnimatedOrcaLogo(
             },
             update = { imageView ->
                 val drawable = imageView.drawable
-                if (drawable is android.graphics.drawable.AnimatedImageDrawable && !drawable.isRunning) {
-                    drawable.start()
+                if (drawable is android.graphics.drawable.AnimatedImageDrawable) {
+                    if (pauseAnimation && drawable.isRunning) {
+                        drawable.stop()
+                    } else if (!pauseAnimation && !drawable.isRunning) {
+                        drawable.start()
+                    }
                 }
             }
         )
@@ -483,7 +484,6 @@ fun HomeScreen(
         }
     )
 
-    val localHazeState = remember { HazeState() }
     val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     val currentShelves = remember(uiState) {
@@ -504,25 +504,27 @@ fun HomeScreen(
     }
 
     // Unified item click router: routes collections to detail screens and plays songs/videos
-    val handleTrackClick: (HomeTrack, List<HomeTrack>) -> Unit = { track, _ ->
-        val targetId = track.browseId?.trim()?.takeIf { it.isNotEmpty() } ?: track.videoId.trim()
-        when (homeCardAction(track)) {
-            HomeCardAction.LIKED -> onLikedSongsNavigate()
-            HomeCardAction.ARTIST -> onArtistNavigate(targetId)
-            HomeCardAction.PLAYLIST -> onPlaylistNavigate(targetId)
-            HomeCardAction.ALBUM -> onAlbumNavigate(targetId)
-            HomeCardAction.PLAY -> {
-                onTrackLoadingChanged(true)
-                viewModel.playTrack(
-                    track = track,
-                    onTrackStart = { onTrackLoadingChanged(false) },
-                    onError = { msg ->
-                        onTrackLoadingChanged(false)
-                        scope.launch { snackbarHostState.showSnackbar(msg) }
-                    }
-                )
+    val handleTrackClick: (HomeTrack, List<HomeTrack>) -> Unit = remember(viewModel) {
+        { track, _ ->
+            val targetId = track.browseId?.trim()?.takeIf { it.isNotEmpty() } ?: track.videoId.trim()
+            when (homeCardAction(track)) {
+                HomeCardAction.LIKED -> onLikedSongsNavigate()
+                HomeCardAction.ARTIST -> onArtistNavigate(targetId)
+                HomeCardAction.PLAYLIST -> onPlaylistNavigate(targetId)
+                HomeCardAction.ALBUM -> onAlbumNavigate(targetId)
+                HomeCardAction.PLAY -> {
+                    onTrackLoadingChanged(true)
+                    viewModel.playTrack(
+                        track = track,
+                        onTrackStart = { onTrackLoadingChanged(false) },
+                        onError = { msg ->
+                            onTrackLoadingChanged(false)
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                        }
+                    )
+                }
+                HomeCardAction.NONE -> Unit
             }
-            HomeCardAction.NONE -> Unit
         }
     }
 
@@ -576,7 +578,7 @@ fun HomeScreen(
             }
         }
 
-        // ── LAYER 1: Scrollable content (haze source) ─────────────────────────
+        // ── LAYER 1: Scrollable content ──────────────────────────────────────
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -604,27 +606,36 @@ fun HomeScreen(
                         }
                     }
                 }
-                .backdropSource(localHazeState)
         ) {
             if (currentShelves.isNotEmpty() || (isOffline && offlineDownloadedPlaylists.isNotEmpty())) {
+                val onToggleYt = remember(pullCycle) {
+                    {
+                        pullCycle.reset()
+                        isYouTubeExpanded = !isYouTubeExpanded
+                    }
+                }
+                val onLoadMoreHome = remember(viewModel) { { viewModel.loadMoreHome() } }
+                val onDlPlaylistClick = remember<(OfflineDownloadedPlaylist) -> Unit>(onDownloadedPlaylistNavigate) {
+                    { folder -> onDownloadedPlaylistNavigate(folder.id) }
+                }
+                val onDlPlayClick = remember<(OfflineDownloadedPlaylist) -> Unit>(viewModel) {
+                    { folder -> viewModel.playDownloadedPlaylist(folder) }
+                }
                 ShelvesLazyColumn(
                     listState = homeListState,
                     shelves = currentShelves,
                     offlineDownloadedPlaylists = if (isOffline) offlineDownloadedPlaylists else emptyList(),
                     isOffline = isOffline,
                     isYouTubeExpanded = isYouTubeExpanded,
-                    onToggleYouTubeExpanded = {
-                        pullCycle.reset()
-                        isYouTubeExpanded = !isYouTubeExpanded
-                    },
+                    onToggleYouTubeExpanded = onToggleYt,
                     loadingTrackId = loadingTrackId,
                     currentlyPlayingId = currentlyPlayingId,
                     isBuffering = playbackState.isBuffering,
                     isLoadingMore = isLoadingMore && !isOffline,
-                    onLoadMore = { viewModel.loadMoreHome() },
+                    onLoadMore = onLoadMoreHome,
                     onTrackClick = handleTrackClick,
-                    onDownloadedPlaylistClick = { folder -> onDownloadedPlaylistNavigate(folder.id) },
-                    onPlayDownloadedPlaylist = { folder -> viewModel.playDownloadedPlaylist(folder) },
+                    onDownloadedPlaylistClick = onDlPlaylistClick,
+                    onPlayDownloadedPlaylist = onDlPlayClick,
                 )
             } else if (uiState is AdvancedHomeUiState.Loading) {
                 HomeScreenLoading()
@@ -743,9 +754,10 @@ fun HomeScreen(
                     }
             )
 
-            // Left animated logo (infinite hardware-accelerated loop, centered inside half-pill fog)
+            // Left animated logo (paused cleanly while scrolling or in reduced-effects mode for zero RenderThread jitter)
             AnimatedOrcaLogo(
                 lightMode = lightHeader,
+                pauseAnimation = com.orca.music.core.utils.PerformanceMode.isReducedEffects() || homeListState.isScrollInProgress,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(top = 8.dp, start = 10.dp)
@@ -989,6 +1001,20 @@ private fun ShelvesLazyColumn(
             key = { index ->
                 val shelf = displayShelves.getOrNull(index)
                 if (shelf != null) "${shelf.id}_${shelf.title}_$index" else "shelf_$index"
+            },
+            contentType = { index ->
+                val shelf = displayShelves.getOrNull(index)
+                when {
+                    shelf == null -> "standard"
+                    shelf.id == "shelf_user_playlists" -> "youtube_library"
+                    shelf.id == "shelf_quick_picks" || shelf.title.equals("Quick Picks", ignoreCase = true) || index == 0 -> "quick_picks"
+                    shelf.title.contains("Featured", ignoreCase = true) ||
+                        shelf.title.contains("Mixed", ignoreCase = true) ||
+                        shelf.title.contains("Today's Hits", ignoreCase = true) ||
+                        shelf.title.contains("Charts", ignoreCase = true) ||
+                        shelf.title.contains("Trending", ignoreCase = true) -> "hero"
+                    else -> "standard"
+                }
             }
         ) { index ->
             val shelf = displayShelves.getOrNull(index) ?: return@items
@@ -1184,9 +1210,9 @@ private fun OfflineDownloadedPlaylistsRow(
                 Box(
                     modifier = Modifier
                         .size(148.dp)
-                        .shadow(8.dp, RoundedCornerShape(14.dp))
                         .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.orca.bgSurfaceElevated),
+                        .background(MaterialTheme.orca.bgSurfaceElevated)
+                        .border(0.75.dp, OrcaChrome.ink.copy(alpha = 0.08f), RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (folder.coverUrl.isNotBlank()) {
@@ -1424,14 +1450,17 @@ private fun CompactTrackRow(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        TrackActionRow(
-            track = SearchResult(
+        val actionResult = remember(track.videoId, track.title, track.artist, track.thumbnailUrl, track.type) {
+            SearchResult(
                 videoId = track.videoId,
                 title = track.title,
                 uploader = track.artist,
                 thumbnailUrl = track.thumbnailUrl,
                 type = track.type
-            ),
+            )
+        }
+        TrackActionRow(
+            track = actionResult,
             iconSize = 18.dp
         )
     }
@@ -1512,6 +1541,10 @@ private fun HeroShelfSection(
 }
 
 
+private val HERO_BOTTOM_SCRIM_BRUSH = Brush.verticalGradient(
+    listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
+)
+
 // ── Hero Card (0.92 aspect ratio, 18dp corners, bottom gradient scrim) ───────
 @Composable
 private fun HeroCard(
@@ -1524,9 +1557,9 @@ private fun HeroCard(
     Box(
         modifier = modifier
             .aspectRatio(0.92f)
-            .shadow(10.dp, RoundedCornerShape(18.dp))
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.orca.bgSurfaceElevated)
+            .border(0.75.dp, OrcaChrome.ink.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
             .orcaClickable(onClick = onClick)
     ) {
         val context = LocalContext.current
@@ -1571,11 +1604,7 @@ private fun HeroCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomStart)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
-                    )
-                )
+                .background(HERO_BOTTOM_SCRIM_BRUSH)
                 .padding(start = 16.dp, end = 16.dp, top = 36.dp, bottom = 14.dp)
         ) {
             Text(
@@ -1671,12 +1700,13 @@ private fun StandardShelfSection(
                         .orcaClickable { onTrackClick(track, shelf.tracks) },
                     horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start
                 ) {
+                    val cardShape = if (isArtist) CircleShape else RoundedCornerShape(12.dp)
                     Box(
                         modifier = Modifier
                             .size(cardSize)
-                            .shadow(8.dp, if (isArtist) CircleShape else RoundedCornerShape(12.dp))
-                            .clip(if (isArtist) CircleShape else RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.orca.bgSurfaceElevated),
+                            .clip(cardShape)
+                            .background(MaterialTheme.orca.bgSurfaceElevated)
+                            .border(0.75.dp, OrcaChrome.ink.copy(alpha = 0.08f), cardShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -1763,14 +1793,17 @@ private fun StandardShelfSection(
                             }
                             if (isPlayableTrack) {
                                 Spacer(modifier = Modifier.width(4.dp))
-                                TrackActionRow(
-                                    track = SearchResult(
+                                val stdActionResult = remember(track.videoId, track.title, track.artist, track.thumbnailUrl, track.type) {
+                                    SearchResult(
                                         videoId = track.videoId,
                                         title = track.title,
                                         uploader = track.artist,
                                         thumbnailUrl = track.thumbnailUrl,
                                         type = track.type
-                                    ),
+                                    )
+                                }
+                                TrackActionRow(
+                                    track = stdActionResult,
                                     iconSize = 16.dp
                                 )
                             }
@@ -1933,22 +1966,22 @@ private fun HomeCategoryChips(
     onSelectCategory: (HomeCategory) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isLight = OrcaChrome.lightMode
     Box(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                // Progressive fog: smooth horizontal fade on left & right edges (no harsh cut!)
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0.00f to Color.Transparent,
-                        (if (OrcaChrome.lightMode) 0.025f else 0.05f) to Color.Black,
-                        (if (OrcaChrome.lightMode) 0.97f else 0.92f) to Color.Black,
-                        1.00f to Color.Transparent
-                    ),
-                    blendMode = BlendMode.DstIn
+            .drawWithCache {
+                val fogBrush = Brush.horizontalGradient(
+                    0.00f to Color.Transparent,
+                    (if (isLight) 0.025f else 0.05f) to Color.Black,
+                    (if (isLight) 0.97f else 0.92f) to Color.Black,
+                    1.00f to Color.Transparent
                 )
+                onDrawWithContent {
+                    drawContent()
+                    drawRect(brush = fogBrush, blendMode = BlendMode.DstIn)
+                }
             },
         contentAlignment = Alignment.CenterStart
     ) {
