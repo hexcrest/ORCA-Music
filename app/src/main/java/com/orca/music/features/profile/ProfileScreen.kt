@@ -2045,10 +2045,13 @@ fun ProfileScreen(
                             SettingsRow(
                                 icon = Icons.Rounded.SystemUpdate,
                                 title = "Check Update",
-                                subtitle = if (updateState is com.orca.music.core.updater.UpdateState.UpdateAvailable) {
-                                    "Update available (${(updateState as com.orca.music.core.updater.UpdateState.UpdateAvailable).info.versionName})"
-                                } else {
-                                    "Check for the latest features & updates"
+                                subtitle = when (val st = updateState) {
+                                    is com.orca.music.core.updater.UpdateState.UpdateAvailable ->
+                                        "v${st.info.versionName} available (installed v${com.orca.music.BuildConfig.VERSION_NAME})"
+                                    is com.orca.music.core.updater.UpdateState.Downloaded ->
+                                        "v${st.info.versionName} ready to install (on v${com.orca.music.BuildConfig.VERSION_NAME})"
+                                    else ->
+                                        "Installed v${com.orca.music.BuildConfig.VERSION_NAME} • Check for updates"
                                 },
                                 onClick = { onNavigateToCheckUpdate() },
                                 trailingContent = {

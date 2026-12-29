@@ -176,6 +176,27 @@ class UpdateManager @Inject constructor(
 
     private val gson = Gson()
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    @Volatile
+    private var hostActivityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
+    @Volatile
+    private var pendingInstallAfterPermission: Boolean = false
+
+    fun attachHostActivity(activity: android.app.Activity) {
+        hostActivityRef = java.lang.ref.WeakReference(activity)
+        if (pendingInstallAfterPermission) {
+            pendingInstallAfterPermission = false
+            val ready = _updateState.value as? UpdateState.Downloaded ?: return
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()) {
+                installApk(ready.file)
+            }
+        }
+    }
+
+    fun detachHostActivity(activity: android.app.Activity) {
+        if (hostActivityRef?.get() === activity) {
+            hostActivityRef = null
+        }
+    }
 
     private val _autoCheckEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK_ENABLED, true))
     val autoCheckEnabledFlow: StateFlow<Boolean> = _autoCheckEnabled.asStateFlow()
@@ -576,6 +597,7 @@ class UpdateManager @Inject constructor(
                         return@withContext
                     }
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (apkFile.exists()) apkFile.delete()
                     check(stage.renameTo(apkFile))
                 } finally {
                     stage.delete()
@@ -589,7 +611,9 @@ class UpdateManager @Inject constructor(
                     .apply()
 
                 _updateState.value = UpdateState.Downloaded(updateInfo, apkFile)
-                installApk(apkFile)
+                withContext(Dispatchers.Main) {
+                    installApk(apkFile)
+                }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 OrcaLog.w("UpdateManager", "Download failed: ${OrcaLog.describe(e)}")
@@ -636,20 +660,24 @@ class UpdateManager @Inject constructor(
                 return
             }
 
+            val launchContext = hostActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed } ?: context
+            val isActivityContext = launchContext is android.app.Activity
+
             // Android 8.0+ (API 26+) unknown sources install permission check
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                pendingInstallAfterPermission = true
                 val manageIntent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${context.packageName}")
                 ).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    if (!isActivityContext) flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
                 try {
-                    context.startActivity(manageIntent)
+                    launchContext.startActivity(manageIntent)
                 } catch (e: Exception) {
                     try {
-                        context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        launchContext.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
+                            if (!isActivityContext) flags = Intent.FLAG_ACTIVITY_NEW_TASK
                         })
                     } catch (_: Exception) {}
                 }
@@ -664,9 +692,13 @@ class UpdateManager @Inject constructor(
 
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                flags = if (isActivityContext) {
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                } else {
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                }
             }
-            context.startActivity(intent)
+            launchContext.startActivity(intent)
         } catch (e: Exception) {
             OrcaLog.w("UpdateManager", "Installer launch failed: ${OrcaLog.describe(e)}")
             _updateState.value = UpdateState.Error("Installer launch failed: ${e.message}")

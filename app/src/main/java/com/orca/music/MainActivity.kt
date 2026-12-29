@@ -257,11 +257,13 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         com.orca.music.core.utils.DevicePerformanceCalibrator.applyMaxRefreshRate(this)
+        updateManager.attachHostActivity(this)
         playbackController.playerUiVisible = true
         com.orca.music.core.sources.monochrome.MonochromeSessionManager.onAppForegrounded()
     }
 
     override fun onStop() {
+        updateManager.detachHostActivity(this)
         playbackController.playerUiVisible = false
         super.onStop()
     }

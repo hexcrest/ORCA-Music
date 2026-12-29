@@ -243,7 +243,6 @@ fun CheckUpdateScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             val versionDisplay = if (updateAvailable) availableInfo!!.versionName else currentVersionName
-            val buildCodeDisplay = if (updateAvailable) "${availableInfo!!.versionCode}" else "$currentVersionCode"
             val sizeDisplay = if (updateAvailable) {
                 availableInfo?.size ?: installedApkSizeDisplay
             } else {
@@ -252,8 +251,12 @@ fun CheckUpdateScreen(
             }
             val dateDisplay = displayedInfo?.releaseDate ?: currentDateStr
 
-            InfoBullet(label = "ORCA version", value = versionDisplay)
-            InfoBullet(label = "Build code", value = buildCodeDisplay)
+            InfoBullet(label = "Installed", value = "v$currentVersionName (Build $currentVersionCode)")
+            if (updateAvailable) {
+                InfoBullet(label = "Update available", value = "v$versionDisplay")
+            } else {
+                InfoBullet(label = "Status", value = "Up to date")
+            }
             InfoBullet(label = "Size", value = sizeDisplay)
             InfoBullet(label = "Update date", value = dateDisplay)
 
@@ -382,7 +385,6 @@ fun CheckUpdateScreen(
 
                     Column(modifier = Modifier.fillMaxWidth()) {
                         val versionDisplay = if (updateAvailable) availableInfo!!.versionName else currentVersionName
-                        val buildCodeDisplay = if (updateAvailable) "${availableInfo!!.versionCode}" else "$currentVersionCode"
                         val sizeDisplay = if (updateAvailable) {
                             availableInfo?.size ?: installedApkSizeDisplay
                         } else {
@@ -391,8 +393,12 @@ fun CheckUpdateScreen(
                         }
                         val dateDisplay = displayedInfo?.releaseDate ?: currentDateStr
 
-                        InfoBullet(label = "ORCA version", value = versionDisplay)
-                        InfoBullet(label = "Build code", value = buildCodeDisplay)
+                        InfoBullet(label = "Installed", value = "v$currentVersionName (Build $currentVersionCode)")
+                        if (updateAvailable) {
+                            InfoBullet(label = "Update available", value = "v$versionDisplay")
+                        } else {
+                            InfoBullet(label = "Status", value = "Up to date")
+                        }
                         InfoBullet(label = "Size", value = sizeDisplay)
                         InfoBullet(label = "Update date", value = dateDisplay)
 
