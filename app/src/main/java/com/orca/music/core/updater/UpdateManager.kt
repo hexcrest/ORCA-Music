@@ -58,9 +58,27 @@ data class UpdateInfo(
     val additionalNotes: String? = null
 )
 
+private val MARKDOWN_LINK_REGEX = Regex("\\[([^\\]]+)]\\([^)]+\\)")
+
+private fun cleanReleaseMarkdownLine(raw: String): String {
+    return raw
+        .trimStart('#', '>', '-', '*', '•', ' ')
+        .let { MARKDOWN_LINK_REGEX.replace(it, "$1") }
+        .replace("**", "")
+        .replace("__", "")
+        .replace("`", "")
+        .trim()
+}
+
 fun parseReleaseNotesToChangelog(notes: String?): List<ChangelogItem> {
     if (notes.isNullOrBlank()) return emptyList()
-    val lines = notes.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val lines = notes.lines()
+        .map { it.trim() }
+        .filter { line ->
+            line.isNotEmpty() &&
+                !line.all { ch -> ch == '-' || ch == '*' || ch == '_' } &&
+                !line.startsWith("SHA256SUMS", ignoreCase = true)
+        }
     val items = mutableListOf<ChangelogItem>()
 
     var currentTitle: String? = null
@@ -77,29 +95,28 @@ fun parseReleaseNotesToChangelog(notes: String?): List<ChangelogItem> {
     for (line in lines) {
         if (line.startsWith("#")) {
             flush()
-            currentTitle = line.trimStart('#').trim()
-        } else if (line.contains(":") && (line.startsWith("•") || line.startsWith("-") || !line.contains("\n"))) {
-            flush()
-            val colonIdx = line.indexOf(":")
-            val titlePart = line.substring(0, colonIdx).removePrefix("•").removePrefix("-").trim()
-            val descPart = line.substring(colonIdx + 1).trim()
-            items.add(ChangelogItem(titlePart, descPart.ifEmpty { null }))
-        } else if (line.startsWith("•") || line.startsWith("-")) {
-            flush()
-            currentTitle = line.removePrefix("•").removePrefix("-").trim()
+            val cleaned = cleanReleaseMarkdownLine(line)
+            if (cleaned.isNotEmpty()) {
+                currentTitle = cleaned
+            }
         } else {
-            if (currentTitle != null) {
-                if (currentDesc.isNotEmpty()) currentDesc.append("\n")
-                currentDesc.append(line)
+            val isBullet = line.startsWith("•") || line.startsWith("-") || line.startsWith("* ")
+            val cleaned = cleanReleaseMarkdownLine(line)
+            if (cleaned.isEmpty()) continue
+            val colonIdx = cleaned.indexOf(": ")
+            if (colonIdx > 0 && colonIdx < 48 && (isBullet || currentTitle == null)) {
+                flush()
+                val titlePart = cleaned.substring(0, colonIdx).trim()
+                val descPart = cleaned.substring(colonIdx + 2).trim()
+                items.add(ChangelogItem(titlePart, descPart.ifEmpty { null }))
+            } else if (isBullet) {
+                flush()
+                currentTitle = cleaned
+            } else if (currentTitle != null) {
+                if (currentDesc.isNotEmpty()) currentDesc.append(" ")
+                currentDesc.append(cleaned)
             } else {
-                if (line.contains(":")) {
-                    val colonIdx = line.indexOf(":")
-                    val titlePart = line.substring(0, colonIdx).trim()
-                    val descPart = line.substring(colonIdx + 1).trim()
-                    items.add(ChangelogItem(titlePart, descPart.ifEmpty { null }))
-                } else {
-                    items.add(ChangelogItem(line, null))
-                }
+                items.add(ChangelogItem(cleaned, null))
             }
         }
     }

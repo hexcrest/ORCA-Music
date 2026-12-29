@@ -39,12 +39,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.orca.music.R
+import com.orca.music.core.components.LocalORCAPopupColors
+import com.orca.music.core.components.OrcaDialog
 import com.orca.music.core.components.SwirlingLoader
 import com.orca.music.core.components.pressableScale
 import com.orca.music.core.components.tapHapticClickable
 import com.orca.music.core.updater.CheckResult
 import com.orca.music.core.updater.UpdateManager
 import com.orca.music.core.updater.UpdateState
+import com.orca.music.core.updater.parseReleaseNotesToChangelog
 import com.orca.music.core.utils.animatedStatusBarsPadding
 import com.orca.music.core.utils.landscapeSafeHorizontalPadding
 import kotlinx.coroutines.delay
@@ -835,66 +838,155 @@ fun OrcaStartupUpdateDialog(
     val scope = rememberCoroutineScope()
     when (val state = appUpdateState) {
         is UpdateState.UpdateAvailable -> {
-            AlertDialog(
+            val changelogItems = remember(state.info.releaseNotes, state.info.changelog) {
+                if (!state.info.changelog.isNullOrEmpty()) state.info.changelog!!
+                else parseReleaseNotesToChangelog(state.info.releaseNotes).take(6)
+            }
+            OrcaDialog(
                 onDismissRequest = { updateManager.dismissStartupPopup() },
-                title = { Text("ORCA v${state.info.versionName} Available") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("A verified release is ready from GitHub.")
-                        if (!state.info.releaseNotes.isNullOrBlank()) {
+                title = "ORCA v${state.info.versionName} Available",
+                showButtons = false,
+                scrollableContent = true,
+                modifier = Modifier.fillMaxWidth(0.9f)
+            ) {
+                val popupColors = LocalORCAPopupColors.current
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = buildString {
+                            append("A verified release is ready from GitHub")
+                            if (!state.info.size.isNullOrBlank()) append(" (${state.info.size})")
+                            append(".")
+                        },
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                        color = popupColors.secondary
+                    )
+                    if (changelogItems.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(popupColors.primary.copy(alpha = 0.06f))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            changelogItems.forEach { item ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "• ${item.title}",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.5.sp
+                                        ),
+                                        color = popupColors.primary
+                                    )
+                                    if (!item.description.isNullOrBlank()) {
+                                        Text(
+                                            text = item.description,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp
+                                            ),
+                                            color = popupColors.secondary,
+                                            modifier = Modifier.padding(start = 10.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(CircleShape)
+                                .background(popupColors.primary.copy(alpha = 0.10f))
+                                .clickable { updateManager.dismissStartupPopup() },
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
-                                text = state.info.releaseNotes.orEmpty().take(280),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.orca.textSecondary
+                                text = "Later",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                color = popupColors.secondary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(CircleShape)
+                                .background(OrcaChrome.primaryButton)
+                                .clickable {
+                                    scope.launch { updateManager.downloadAndInstallUpdate(state.info) }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Update Now",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = OrcaChrome.onPrimaryButton
                             )
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = { scope.launch { updateManager.downloadAndInstallUpdate(state.info) } }
-                    ) {
-                        Text("Update Now")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { updateManager.dismissStartupPopup() }) {
-                        Text("Later")
-                    }
                 }
-            )
+            }
         }
         is UpdateState.Downloading -> {
-            AlertDialog(
+            OrcaDialog(
                 onDismissRequest = {},
-                title = { Text("Downloading ORCA Update") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("${(state.progress * 100f).toInt()}% downloaded…")
-                        LinearProgressIndicator(
-                            progress = { state.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                },
-                confirmButton = {}
-            )
+                title = "Downloading ORCA Update",
+                showButtons = false,
+                modifier = Modifier.fillMaxWidth(0.88f)
+            ) {
+                val popupColors = LocalORCAPopupColors.current
+                val pct = (state.progress.coerceIn(0f, 1f) * 100f).toInt()
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "$pct% downloaded…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = popupColors.secondary
+                    )
+                    LinearProgressIndicator(
+                        progress = { state.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape)
+                    )
+                }
+            }
         }
         is UpdateState.Downloaded -> {
-            AlertDialog(
+            OrcaDialog(
                 onDismissRequest = { updateManager.dismissStartupPopup() },
-                title = { Text("Update Ready to Install") },
-                text = { Text("ORCA v${state.info.versionName} passed SHA-256 and signature verification.") },
-                confirmButton = {
-                    TextButton(onClick = { updateManager.installDownloadedApk() }) {
-                        Text("Install")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { updateManager.dismissStartupPopup() }) {
-                        Text("Later")
-                    }
-                }
+                title = "Update Ready to Install",
+                message = "ORCA v${state.info.versionName} passed SHA-256 and release certificate verification.",
+                confirmText = "Install",
+                dismissText = "Later",
+                onConfirm = { updateManager.installDownloadedApk() },
+                modifier = Modifier.fillMaxWidth(0.88f)
+            )
+        }
+        is UpdateState.Error -> {
+            OrcaDialog(
+                onDismissRequest = { updateManager.dismissStartupPopup() },
+                title = "Update Failed",
+                message = state.message,
+                confirmText = "Dismiss",
+                dismissText = "Close",
+                onConfirm = { updateManager.dismissStartupPopup() },
+                modifier = Modifier.fillMaxWidth(0.88f)
             )
         }
         else -> {}
