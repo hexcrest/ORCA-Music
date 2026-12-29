@@ -52,6 +52,7 @@ class PrecisionAudioSink(
     private val isAudible: () -> Boolean = { true },
     private val isBitPerfectEnabled: () -> Boolean = { false },
     private val onTargetConfigured: ((Format, PcmEncoding) -> Unit)? = null,
+    private val onBeforeDelegateConfigure: ((Format, PcmEncoding) -> Unit)? = null,
 ) : ForwardingAudioSink(delegate) {
 
     /** Whether the precision Float32 DSP path is currently active for the configured format. */
@@ -536,6 +537,9 @@ class PrecisionAudioSink(
         outputChannels: IntArray?,
     ): Boolean {
         return try {
+            if (isAudible()) {
+                onBeforeDelegateConfigure?.invoke(delegateFormat, targetEncoding)
+            }
             delegate.configure(delegateFormat, specifiedBufferSize, outputChannels)
             if (isAudible()) {
                 onTargetConfigured?.invoke(delegateFormat, targetEncoding)

@@ -29,8 +29,8 @@ android {
         applicationId = "com.orca.music"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
         manifestPlaceholders["appAuthRedirectScheme"] = "orca"
 
         // Native FLAC codec (app/src/main/cpp) — Lossless quality tier.

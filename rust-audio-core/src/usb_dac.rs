@@ -57,6 +57,21 @@ impl UsbCandidate {
         (self.channels * self.subslot) as usize
     }
 
+    pub fn is_microframe_hs(&self) -> bool {
+        let nominal_ms = (self.sample_rate as usize / 1000).max(1) * self.bytes_per_frame().max(1);
+        self.uac2 || (self.max_packet > 0 && self.max_packet < nominal_ms)
+    }
+
+    pub fn packets_per_sec(&self) -> usize {
+        let interval = self.interval.clamp(1, 4) as u32;
+        if self.is_microframe_hs() {
+            let microframes = 1usize << (interval - 1);
+            (8000 / microframes).max(1000)
+        } else {
+            1000usize
+        }
+    }
+
     /// 3-byte UAC1 sampling frequency request payload (little-endian 24-bit Hz).
     pub fn uac1_rate_payload(&self) -> [u8; 3] {
         let r = self.sample_rate;
@@ -289,48 +304,71 @@ impl UsbDirectStream {
 
     #[cfg(target_os = "android")]
     fn worker_loop(fd: i32, cand: UsbCandidate, shared: Arc<(Mutex<SharedQueue>, Condvar)>) {
-        // Real-time-friendly isochronous submission loop over 4 transfers x 8 packets
-        const NUM_URBS: usize = 4;
-        const PKTS_PER_URB: usize = 8;
+        // Queue 8 URBs targeting ~4 ms per URB (~32 ms in-flight kernel ring) to avoid scheduler XRUNs.
+        const NUM_URBS: usize = 8;
         let frame_bytes = cand.bytes_per_frame().max(4);
-        let nominal_frames_per_ms = (cand.sample_rate as usize / 1000).max(1);
-        let pkt_bytes_max = cand.max_packet.max(nominal_frames_per_ms * frame_bytes);
+        let packets_per_sec = cand.packets_per_sec();
+        let pkts_per_urb = ((packets_per_sec * 4) / 1000).clamp(4, 32);
+        let max_frames_per_pkt = (cand.sample_rate as usize + packets_per_sec - 1) / packets_per_sec;
+        let pkt_bytes_max = cand.max_packet.max(max_frames_per_pkt * frame_bytes);
+        let prefill_bytes = ((cand.sample_rate as usize / 40).max(256)) * frame_bytes; // ~25 ms startup cushion
 
-        // Layout: [Urb header] followed immediately by [IsoPacketDesc; PKTS_PER_URB] in raw memory
+        // Layout: [Urb header] followed immediately by [IsoPacketDesc; pkts_per_urb] in raw memory
         let urb_hdr_size = std::mem::size_of::<usbdevfs::Urb>();
         let desc_size = std::mem::size_of::<usbdevfs::IsoPacketDesc>();
-        let total_urb_bytes = urb_hdr_size + desc_size * PKTS_PER_URB;
+        let total_urb_bytes = urb_hdr_size + desc_size * pkts_per_urb;
 
         struct IsoSlot {
             urb_mem: Vec<u8>,
             data_buf: Vec<u8>,
             inflight: bool,
             frames_in_urb: u64,
+            flush_gen: u64,
         }
 
         let mut slots: Vec<IsoSlot> = (0..NUM_URBS)
             .map(|_| IsoSlot {
                 urb_mem: vec![0u8; total_urb_bytes],
-                data_buf: vec![0u8; PKTS_PER_URB * pkt_bytes_max],
+                data_buf: vec![0u8; pkts_per_urb * pkt_bytes_max],
                 inflight: false,
                 frames_in_urb: 0,
+                flush_gen: 0,
             })
             .collect();
 
+        let mut frame_acc: usize = 0;
+        let mut last_flush_gen: u64 = 0;
+        let mut prefilling = true;
+
         loop {
-            let (should_stop, is_playing) = {
+            let (should_stop, is_playing, cur_flush_gen, buffered_bytes) = {
                 let (lock, cv) = &*shared;
                 let mut q = lock.lock().unwrap();
                 while !q.closed && !q.playing {
+                    prefilling = true;
                     q = cv.wait(q).unwrap();
                 }
-                (q.closed, q.playing)
+                (q.closed, q.playing, q.flush_gen, q.bytes.len())
             };
             if should_stop {
                 break;
             }
             if !is_playing {
                 continue;
+            }
+
+            if cur_flush_gen != last_flush_gen {
+                // Discard any inflight pre-flush URBs cleanly so seek resets don't bleed old audio
+                unsafe {
+                    for slot in &mut slots {
+                        if slot.inflight {
+                            let _ = usbdevfs::ioctl(fd, usbdevfs::USBDEVFS_DISCARDURB, slot.urb_mem.as_mut_ptr());
+                        }
+                    }
+                }
+                frame_acc = 0;
+                last_flush_gen = cur_flush_gen;
+                prefilling = true;
             }
 
             // Reap completed URBs
@@ -343,47 +381,78 @@ impl UsbDirectStream {
                 for slot in &mut slots {
                     if slot.urb_mem.as_ptr() as *mut usbdevfs::Urb == reaped {
                         slot.inflight = false;
-                        if slot.frames_in_urb > 0 {
+                        if slot.frames_in_urb > 0 && slot.flush_gen == last_flush_gen {
                             let (lock, _) = &*shared;
                             if let Ok(mut q) = lock.lock() {
-                                q.frames_played += slot.frames_in_urb;
+                                if q.flush_gen == slot.flush_gen {
+                                    q.frames_played += slot.frames_in_urb;
+                                }
                             }
-                            slot.frames_in_urb = 0;
                         }
+                        slot.frames_in_urb = 0;
                         break;
                     }
                 }
             }
 
-            // Fill & submit idle URBs
-            let frames_per_pkt = (cand.sample_rate as usize / 1000).max(1);
-            let bytes_per_pkt = (frames_per_pkt * frame_bytes).min(pkt_bytes_max);
+            // Wait briefly for initial ~25 ms buffer cushion on start/seek before firing URBs
+            let any_inflight = slots.iter().any(|s| s.inflight);
+            if prefilling && !any_inflight && buffered_bytes < prefill_bytes {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                continue;
+            }
+            prefilling = false;
 
+            // Fill & submit idle URBs using an exact Bresenham phase accumulator
+            let mut inflight_count = slots.iter().filter(|s| s.inflight).count();
             for slot in &mut slots {
                 if slot.inflight {
                     continue;
                 }
-                let urb_frames: u64;
+
+                // Determine exact byte length for each packet in this URB
+                let mut pkt_bytes = Vec::with_capacity(pkts_per_urb);
+                let mut urb_total_bytes = 0usize;
+                for _ in 0..pkts_per_urb {
+                    frame_acc += cand.sample_rate as usize;
+                    let mut pk_frames = frame_acc / packets_per_sec;
+                    frame_acc %= packets_per_sec;
+                    let max_fit = pkt_bytes_max / frame_bytes;
+                    if max_fit > 0 && pk_frames > max_fit {
+                        pk_frames = max_fit;
+                    }
+                    let b = pk_frames * frame_bytes;
+                    pkt_bytes.push(b);
+                    urb_total_bytes += b;
+                }
+                if urb_total_bytes == 0 || urb_total_bytes > slot.data_buf.len() {
+                    continue;
+                }
+
+                let urb_audio_frames: u64;
+                let slot_gen: u64;
                 {
                     let (lock, cv) = &*shared;
                     let mut q = lock.lock().unwrap();
-                    if q.closed || !q.playing {
+                    if q.closed || !q.playing || q.flush_gen != last_flush_gen {
                         break;
                     }
-                    let total_needed = PKTS_PER_URB * bytes_per_pkt;
-                    let mut written = 0usize;
-                    while written < total_needed {
+                    if q.bytes.is_empty() && inflight_count > 0 {
+                        // Let in-flight URBs keep hardware clocked while waiting for next decoded chunk
+                        break;
+                    }
+                    let avail_frames = (q.bytes.len() / frame_bytes) * frame_bytes;
+                    let copy_bytes = avail_frames.min(urb_total_bytes);
+                    for i in 0..copy_bytes {
                         if let Some(b) = q.bytes.pop_front() {
-                            slot.data_buf[written] = b;
-                            written += 1;
-                        } else {
-                            break;
+                            slot.data_buf[i] = b;
                         }
                     }
-                    urb_frames = (written / frame_bytes) as u64;
-                    if written < total_needed {
-                        slot.data_buf[written..total_needed].fill(0);
+                    if copy_bytes < urb_total_bytes {
+                        slot.data_buf[copy_bytes..urb_total_bytes].fill(0);
                     }
+                    urb_audio_frames = (copy_bytes / frame_bytes) as u64;
+                    slot_gen = q.flush_gen;
                     cv.notify_all();
                 }
 
@@ -395,18 +464,18 @@ impl UsbDirectStream {
                         status: 0,
                         flags: usbdevfs::USBDEVFS_URB_ISO_ASAP,
                         buffer: slot.data_buf.as_mut_ptr() as *mut std::os::raw::c_void,
-                        buffer_length: (PKTS_PER_URB * bytes_per_pkt) as i32,
+                        buffer_length: urb_total_bytes as i32,
                         actual_length: 0,
                         start_frame: 0,
-                        number_of_packets: PKTS_PER_URB as i32,
+                        number_of_packets: pkts_per_urb as i32,
                         error_count: 0,
                         signr: 0,
                         usercontext: std::ptr::null_mut(),
                     };
                     let pkts_ptr = slot.urb_mem.as_mut_ptr().add(urb_hdr_size) as *mut usbdevfs::IsoPacketDesc;
-                    for p in 0..PKTS_PER_URB {
+                    for (p, &pb) in pkt_bytes.iter().enumerate() {
                         *pkts_ptr.add(p) = usbdevfs::IsoPacketDesc {
-                            length: bytes_per_pkt as u32,
+                            length: pb as u32,
                             actual_length: 0,
                             status: 0,
                         };
@@ -420,11 +489,13 @@ impl UsbDirectStream {
                         break;
                     }
                     slot.inflight = true;
-                    slot.frames_in_urb = urb_frames;
+                    slot.frames_in_urb = urb_audio_frames;
+                    slot.flush_gen = slot_gen;
+                    inflight_count += 1;
                 }
             }
 
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
 
         // Discard inflight URBs & release interfaces cleanly
@@ -442,14 +513,15 @@ impl UsbDirectStream {
     }
 
     pub fn write(&self, data: &[u8]) -> Result<usize, String> {
-        let max_bytes = self.capacity_frames * self.candidate.bytes_per_frame();
+        let frame_bytes = self.candidate.bytes_per_frame().max(1);
+        let max_bytes = self.capacity_frames * frame_bytes;
         let (lock, _) = &*self.shared;
         let mut q = lock.lock().map_err(|_| "USB mutex poisoned".to_string())?;
         if let Some(ref e) = q.error {
             return Err(e.clone());
         }
-        let room = max_bytes.saturating_sub(q.bytes.len());
-        let to_copy = data.len().min(room);
+        let room = (max_bytes.saturating_sub(q.bytes.len()) / frame_bytes) * frame_bytes;
+        let to_copy = (data.len().min(room) / frame_bytes) * frame_bytes;
         q.bytes.extend(&data[..to_copy]);
         Ok(to_copy)
     }
@@ -547,5 +619,20 @@ mod tests {
         assert_eq!(parsed[0].bytes_per_frame(), 8);
         assert_eq!(parsed[0].uac2_rate_payload(), 96000u32.to_le_bytes());
         assert_eq!(parsed[0].uac1_rate_payload(), [0x00, 0x77, 0x01]);
+        assert!(parsed[0].is_microframe_hs());
+        assert_eq!(parsed[0].packets_per_sec(), 8000);
+    }
+
+    #[test]
+    fn computes_exact_packets_per_sec_for_full_and_high_speed() {
+        let raw = [
+            // Full-speed UAC1: 44100 Hz, 2ch, 16-bit (frame=4B), interval=1, maxPacket=180
+            0, 1, 1, 0, 0, 0x01, 0x05, 180, 1, 1, -1, 0, 44100, 2, 2, 16, 0,
+            // High-speed UAC2: 44100 Hz, interval=1 -> 8000 pkt/s
+            0, 1, 2, 1, 41, 0x03, 0x05, 64, 1, 1, 0x83, 4, 44100, 2, 4, 24, 3,
+        ];
+        let parsed = UsbCandidate::decode_list(&raw);
+        assert_eq!(parsed[0].packets_per_sec(), 1000);
+        assert_eq!(parsed[1].packets_per_sec(), 8000);
     }
 }

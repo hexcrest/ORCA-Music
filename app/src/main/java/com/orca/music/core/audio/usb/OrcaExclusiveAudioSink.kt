@@ -47,6 +47,7 @@ internal class OrcaExclusiveAudioSink(
     private var stagingBuffer: ByteBuffer = ByteBuffer.allocateDirect(128 * 1024).order(ByteOrder.LITTLE_ENDIAN)
 
     private var transportPlaying = false
+    private var hasBasePositionUs = false
     private var basePositionUs = 0L
     private var totalFramesWritten = 0L
     private var currentSampleRate = 48_000
@@ -64,7 +65,7 @@ internal class OrcaExclusiveAudioSink(
             }
         }
         UsbDirectDevices.onChanged = {
-            if (isBitPerfectDirectEnabled()) {
+            if (isBitPerfectDirectEnabled() && transport !is UsbDirectTransport) {
                 onRequestRebuild()
             }
         }
@@ -92,6 +93,8 @@ internal class OrcaExclusiveAudioSink(
         currentSampleRate = inputFormat.sampleRate.coerceAtLeast(8_000)
         currentChannels = inputFormat.channelCount.coerceIn(1, 2)
         ended = false
+        hasBasePositionUs = false
+        basePositionUs = 0L
         totalFramesWritten = 0L
 
         val bitPerfectMode = isBitPerfectDirectEnabled()
@@ -125,14 +128,47 @@ internal class OrcaExclusiveAudioSink(
 
         val sourceBits = BitPerfectPcm.sourceBits(inputFormat.pcmEncoding)
         if (sourceBits != null && currentChannels in 1..2 && isAudible()) {
-            // Priority B: Direct UAC 1/2 via Android UsbManager FD -> Rust kernel URB ring
+            // Priority B: Verified AAudio Exclusive (keeps snd-usb-audio attached so volume keys work natively)
+            val am = audioManager
+            if (am != null) {
+                val exclusive = runCatching {
+                    ExclusiveTransport.open(
+                        manager = am,
+                        rate = currentSampleRate,
+                        channels = currentChannels,
+                        sourceBits = sourceBits,
+                    )
+                }.onFailure {
+                    Log.d(TAG, "AAudio exclusive unavailable (${it.message}), trying Direct UAC")
+                }.getOrNull()
+
+                if (exclusive != null) {
+                    transport = exclusive
+                    if (transportPlaying) exclusive.play()
+                    AudioOutputStatus.publishHardwareBitPerfect(
+                        active = true,
+                        detail = "${exclusive.deviceName} · ${exclusive.sampleRate} Hz · AAudio Exclusive",
+                    )
+                    AudioOutputStatus.publishPipelineSummary(
+                        mixerModeLabel = "Bit-Perfect AAudio Exclusive (Rust)",
+                        sinkDeviceName = exclusive.deviceName,
+                        sinkSampleRateHz = exclusive.sampleRate,
+                        activePeqLabel = "Bypassed (Bit-Perfect)",
+                    )
+                    return
+                }
+            }
+
+            // Priority C: Direct UAC 1/2 via Android UsbManager FD -> Rust kernel URB ring
             val usbManager = UsbDirectDevices.manager(appContext)
             val usbDevice = usbManager?.let { UsbDirectDevices.audioDevice(it) }
             if (usbManager != null && usbDevice != null) {
                 if (!usbManager.hasPermission(usbDevice)) {
                     UsbDirectDevices.requestPermission(appContext)
                 } else {
-                    val remembered = UsbDirectDevices.rememberedVolume(usbDevice)
+                    val sysMax = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                    val sysCur = am?.getStreamVolume(AudioManager.STREAM_MUSIC)?.coerceIn(0, sysMax) ?: sysMax
+                    val sysFraction = sysCur.toFloat() / sysMax.toFloat()
                     val direct = runCatching {
                         UsbDirectTransport.open(
                             manager = usbManager,
@@ -140,10 +176,10 @@ internal class OrcaExclusiveAudioSink(
                             rate = currentSampleRate,
                             channels = currentChannels,
                             sourceBits = sourceBits,
-                            rememberedDb = remembered,
+                            initialVolumeFraction = sysFraction,
                         )
                     }.onFailure {
-                        Log.d(TAG, "USB Direct open skipped (${it.message}), trying AAudio exclusive")
+                        Log.d(TAG, "USB Direct open skipped (${it.message}), using OS mixer fallback")
                     }.getOrNull()
 
                     if (direct != null) {
@@ -166,37 +202,6 @@ internal class OrcaExclusiveAudioSink(
                         )
                         return
                     }
-                }
-            }
-
-            // Priority C: Verified AAudio Exclusive via Rust libaaudio.so
-            val am = audioManager
-            if (am != null) {
-                val exclusive = runCatching {
-                    ExclusiveTransport.open(
-                        manager = am,
-                        rate = currentSampleRate,
-                        channels = currentChannels,
-                        sourceBits = sourceBits,
-                    )
-                }.onFailure {
-                    Log.d(TAG, "AAudio exclusive unavailable (${it.message}), using OS mixer fallback")
-                }.getOrNull()
-
-                if (exclusive != null) {
-                    transport = exclusive
-                    if (transportPlaying) exclusive.play()
-                    AudioOutputStatus.publishHardwareBitPerfect(
-                        active = true,
-                        detail = "${exclusive.deviceName} · ${exclusive.sampleRate} Hz · AAudio Exclusive",
-                    )
-                    AudioOutputStatus.publishPipelineSummary(
-                        mixerModeLabel = "Bit-Perfect AAudio Exclusive (Rust)",
-                        sinkDeviceName = exclusive.deviceName,
-                        sinkSampleRateHz = exclusive.sampleRate,
-                        activePeqLabel = "Bypassed (Bit-Perfect)",
-                    )
-                    return
                 }
             }
         }
@@ -226,6 +231,10 @@ internal class OrcaExclusiveAudioSink(
         val encoding = activeInputFormat?.pcmEncoding ?: C.ENCODING_PCM_16BIT
 
         return try {
+            if (!hasBasePositionUs && presentationTimeUs != C.TIME_UNSET) {
+                basePositionUs = presentationTimeUs
+                hasBasePositionUs = true
+            }
             if (pendingPackedBuffer.hasRemaining()) {
                 active.write(pendingPackedBuffer)
                 if (pendingPackedBuffer.hasRemaining()) {
@@ -235,32 +244,43 @@ internal class OrcaExclusiveAudioSink(
 
             if (!buffer.hasRemaining()) return true
 
-            val inBytesPerSample = BitPerfectPcm.bytesPerSample(encoding).coerceAtLeast(2)
-            val outBytesPerSample = (active.outputBits / 8).coerceAtLeast(2)
-            val inputFrames = buffer.remaining() / (inBytesPerSample * currentChannels)
-            val neededOutBytes = inputFrames * outBytesPerSample * currentChannels
-            if (neededOutBytes <= 0) {
+            val inBytesPerFrame = (BitPerfectPcm.bytesPerSample(encoding).coerceAtLeast(2)) * currentChannels
+            val outBytesPerFrame = ((active.outputBits / 8).coerceAtLeast(2)) * currentChannels
+            while (buffer.remaining() >= inBytesPerFrame) {
+                val availableInputFrames = buffer.remaining() / inBytesPerFrame
+                val chunkFrames = minOf(availableInputFrames, 4096)
+                val neededOutBytes = chunkFrames * outBytesPerFrame
+                if (stagingBuffer.capacity() < neededOutBytes) {
+                    stagingBuffer = ByteBuffer.allocateDirect(neededOutBytes).order(ByteOrder.LITTLE_ENDIAN)
+                }
+
+                val savedInputPos = buffer.position()
+                stagingBuffer.clear()
+                stagingBuffer.limit(neededOutBytes)
+                BitPerfectPcm.convert(buffer, encoding, currentChannels, active.outputBits, stagingBuffer)
+                stagingBuffer.flip()
+
+                val writtenOutBytes = active.write(stagingBuffer)
+                val acceptedFrames = (writtenOutBytes / outBytesPerFrame).toLong()
+                val remainderOutBytes = writtenOutBytes % outBytesPerFrame
+                if (remainderOutBytes == 0) {
+                    buffer.position(savedInputPos + acceptedFrames.toInt() * inBytesPerFrame)
+                    totalFramesWritten += acceptedFrames
+                    if (writtenOutBytes < neededOutBytes) {
+                        return false
+                    }
+                } else {
+                    // Partial frame fallback (normally prevented by frame-aligned Rust writes)
+                    totalFramesWritten += (chunkFrames - 1).toLong().coerceAtLeast(0L)
+                    pendingPackedBuffer = stagingBuffer
+                    return false
+                }
+            }
+
+            if (buffer.hasRemaining()) {
                 buffer.position(buffer.limit())
-                return true
             }
-
-            if (stagingBuffer.capacity() < neededOutBytes) {
-                stagingBuffer = ByteBuffer.allocateDirect(neededOutBytes).order(ByteOrder.LITTLE_ENDIAN)
-            }
-            stagingBuffer.clear()
-            val startPos = buffer.position()
-            BitPerfectPcm.convert(buffer, encoding, currentChannels, active.outputBits, stagingBuffer)
-            val consumedInputBytes = buffer.position() - startPos
-            totalFramesWritten += (consumedInputBytes / (inBytesPerSample * currentChannels)).toLong()
-            stagingBuffer.flip()
-
-            active.write(stagingBuffer)
-            if (stagingBuffer.hasRemaining()) {
-                pendingPackedBuffer = stagingBuffer
-                false
-            } else {
-                !buffer.hasRemaining()
-            }
+            true
         } catch (error: BitPerfectTransportException) {
             Log.w(TAG, "Exclusive transport error: ${error.message}, triggering clean fallback rebuild")
             releaseExclusiveTransport()
@@ -285,6 +305,8 @@ internal class OrcaExclusiveAudioSink(
         pendingPackedBuffer.clear()
         pendingPackedBuffer.limit(0)
         ended = false
+        hasBasePositionUs = false
+        basePositionUs = 0L
         totalFramesWritten = 0L
         transport?.let { runCatching { it.flush() } } ?: fallback.flush()
     }
@@ -323,6 +345,7 @@ internal class OrcaExclusiveAudioSink(
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val active = transport ?: return fallback.getCurrentPositionUs(sourceEnded)
+        if (!hasBasePositionUs) return AudioSink.CURRENT_POSITION_NOT_SET
         val played = active.playedFrames()
         return basePositionUs + Util.sampleCountToDurationUs(played, active.sampleRate)
     }

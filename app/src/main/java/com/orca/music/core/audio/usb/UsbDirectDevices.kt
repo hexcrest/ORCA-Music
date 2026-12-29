@@ -34,6 +34,11 @@ internal object UsbDirectDevices {
     @Volatile
     var onDetached: ((Int) -> Unit)? = null
 
+    @Volatile
+    var activeClaimedDeviceId: Int? = null
+
+    fun isActivelyClaimingUsb(): Boolean = activeClaimedDeviceId != null
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             @Suppress("DEPRECATION")
@@ -44,6 +49,7 @@ internal object UsbDirectDevices {
                         descriptors.remove(device.deviceId)
                         volumes.remove(device.deviceId)
                         if (requestedDeviceId == device.deviceId) requestedDeviceId = null
+                        if (activeClaimedDeviceId == device.deviceId) activeClaimedDeviceId = null
                     }
                     onDetached?.invoke(device.deviceId)
                     onChanged?.invoke()

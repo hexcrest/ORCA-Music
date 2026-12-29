@@ -10,6 +10,7 @@ mod android_impl {
     const AAUDIO_OK: i32 = 0;
     const AAUDIO_DIRECTION_OUTPUT: i32 = 0;
     const AAUDIO_SHARING_MODE_EXCLUSIVE: i32 = 0;
+    const AAUDIO_PERFORMANCE_MODE_NONE: i32 = 10;
     const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: i32 = 12;
     const AAUDIO_USAGE_MEDIA: i32 = 1;
     const AAUDIO_CONTENT_TYPE_MUSIC: i32 = 2;
@@ -32,6 +33,7 @@ mod android_impl {
     type FnBuilderSetI32 = unsafe extern "C" fn(*mut c_void, i32);
     type FnBuilderOpen = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32;
     type FnStreamGetI32 = unsafe extern "C" fn(*mut c_void) -> i32;
+    type FnStreamSetI32 = unsafe extern "C" fn(*mut c_void, i32) -> i32;
     type FnStreamCmd = unsafe extern "C" fn(*mut c_void) -> i32;
     type FnStreamWrite = unsafe extern "C" fn(*mut c_void, *const c_void, i32, i64) -> i32;
     type FnStreamGetFrames = unsafe extern "C" fn(*mut c_void) -> i64;
@@ -42,6 +44,7 @@ mod android_impl {
         set_direction: FnBuilderSetI32,
         set_sharing_mode: FnBuilderSetI32,
         set_performance_mode: FnBuilderSetI32,
+        set_buffer_capacity: Option<FnBuilderSetI32>,
         set_usage: Option<FnBuilderSetI32>,
         set_content_type: Option<FnBuilderSetI32>,
         set_sample_rate: FnBuilderSetI32,
@@ -58,6 +61,9 @@ mod android_impl {
         get_channel_count: FnStreamGetI32,
         get_format: FnStreamGetI32,
         get_device_id: FnStreamGetI32,
+        get_frames_per_burst: Option<FnStreamGetI32>,
+        get_buffer_capacity: Option<FnStreamGetI32>,
+        set_buffer_size: Option<FnStreamSetI32>,
         get_frames_read: FnStreamGetFrames,
         write: FnStreamWrite,
     }
@@ -92,6 +98,7 @@ mod android_impl {
                     set_direction: std::mem::transmute(sym(lib, "AAudioStreamBuilder_setDirection")?),
                     set_sharing_mode: std::mem::transmute(sym(lib, "AAudioStreamBuilder_setSharingMode")?),
                     set_performance_mode: std::mem::transmute(sym(lib, "AAudioStreamBuilder_setPerformanceMode")?),
+                    set_buffer_capacity: sym_opt(lib, "AAudioStreamBuilder_setBufferCapacityInFrames").map(|p| std::mem::transmute(p)),
                     set_usage: sym_opt(lib, "AAudioStreamBuilder_setUsage").map(|p| std::mem::transmute(p)),
                     set_content_type: sym_opt(lib, "AAudioStreamBuilder_setContentType").map(|p| std::mem::transmute(p)),
                     set_sample_rate: std::mem::transmute(sym(lib, "AAudioStreamBuilder_setSampleRate")?),
@@ -108,6 +115,9 @@ mod android_impl {
                     get_channel_count: std::mem::transmute(sym(lib, "AAudioStream_getChannelCount")?),
                     get_format: std::mem::transmute(sym(lib, "AAudioStream_getFormat")?),
                     get_device_id: std::mem::transmute(sym(lib, "AAudioStream_getDeviceId")?),
+                    get_frames_per_burst: sym_opt(lib, "AAudioStream_getFramesPerBurst").map(|p| std::mem::transmute(p)),
+                    get_buffer_capacity: sym_opt(lib, "AAudioStream_getBufferCapacityInFrames").map(|p| std::mem::transmute(p)),
+                    set_buffer_size: sym_opt(lib, "AAudioStream_setBufferSizeInFrames").map(|p| std::mem::transmute(p)),
                     get_frames_read: std::mem::transmute(sym(lib, "AAudioStream_getFramesRead")?),
                     write: std::mem::transmute(sym(lib, "AAudioStream_write")?),
                 })
@@ -124,6 +134,7 @@ mod android_impl {
         pub bytes_per_frame: i32,
         pub device_id: i32,
         written_frames: AtomicI64,
+        flush_baseline_frames: AtomicI64,
     }
 
     unsafe impl Send for AAudioExclusiveStream {}
@@ -142,64 +153,78 @@ mod android_impl {
             candidate_formats.push((AAUDIO_FORMAT_PCM_I32, 4));
 
             let mut reasons = Vec::new();
-            for (fmt, bytes_per_sample) in candidate_formats {
-                unsafe {
-                    let mut builder: *mut c_void = std::ptr::null_mut();
-                    let res = (api.create_builder)(&mut builder);
-                    if res != AAUDIO_OK || builder.is_null() {
-                        return Err(format!("AAudio_createStreamBuilder failed: {res}"));
+            // Prefer NONE (normal glitch-free buffer) before LOW_LATENCY for music playback
+            for perf_mode in [AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY] {
+                for &(fmt, bytes_per_sample) in &candidate_formats {
+                    unsafe {
+                        let mut builder: *mut c_void = std::ptr::null_mut();
+                        let res = (api.create_builder)(&mut builder);
+                        if res != AAUDIO_OK || builder.is_null() {
+                            return Err(format!("AAudio_createStreamBuilder failed: {res}"));
+                        }
+                        (api.set_direction)(builder, AAUDIO_DIRECTION_OUTPUT);
+                        (api.set_sharing_mode)(builder, AAUDIO_SHARING_MODE_EXCLUSIVE);
+                        (api.set_performance_mode)(builder, perf_mode);
+                        if let Some(f) = api.set_buffer_capacity {
+                            f(builder, (rate / 5).max(8192)); // ~200 ms capacity to prevent XRUN jitter
+                        }
+                        if let Some(f) = api.set_usage { f(builder, AAUDIO_USAGE_MEDIA); }
+                        if let Some(f) = api.set_content_type { f(builder, AAUDIO_CONTENT_TYPE_MUSIC); }
+                        (api.set_sample_rate)(builder, rate);
+                        (api.set_channel_count)(builder, channels);
+                        (api.set_format)(builder, fmt);
+                        if device_id > 0 {
+                            (api.set_device_id)(builder, device_id);
+                        }
+
+                        let mut stream: *mut c_void = std::ptr::null_mut();
+                        let open_res = (api.open_stream)(builder, &mut stream);
+                        (api.delete_builder)(builder);
+
+                        if open_res != AAUDIO_OK || stream.is_null() {
+                            reasons.push(format!("perf={perf_mode}/fmt={fmt}:open={open_res}"));
+                            continue;
+                        }
+
+                        let actual_sharing = (api.get_sharing_mode)(stream);
+                        let actual_rate = (api.get_sample_rate)(stream);
+                        let actual_ch = (api.get_channel_count)(stream);
+                        let actual_fmt = (api.get_format)(stream);
+                        let actual_dev = (api.get_device_id)(stream);
+
+                        let exact = actual_sharing == AAUDIO_SHARING_MODE_EXCLUSIVE
+                            && actual_rate == rate
+                            && actual_ch == channels
+                            && actual_fmt == fmt
+                            && (device_id <= 0 || actual_dev == device_id);
+
+                        if exact {
+                            if let Some(set_size) = api.set_buffer_size {
+                                let burst = api.get_frames_per_burst.map(|f| f(stream)).unwrap_or(192).max(96);
+                                let cap = api.get_buffer_capacity.map(|f| f(stream)).unwrap_or(rate / 5).max(burst);
+                                let target = ((rate / 10).max(burst * 8)).min(cap);
+                                let _ = set_size(stream, target);
+                            }
+                            let baseline = (api.get_frames_read)(stream).max(0);
+                            let _ = (api.request_start)(stream);
+                            return Ok(Self {
+                                api,
+                                stream,
+                                sample_rate: actual_rate,
+                                channels: actual_ch,
+                                format: actual_fmt,
+                                bytes_per_frame: bytes_per_sample * actual_ch,
+                                device_id: actual_dev,
+                                written_frames: AtomicI64::new(0),
+                                flush_baseline_frames: AtomicI64::new(baseline),
+                            });
+                        }
+
+                        reasons.push(format!(
+                            "perf={perf_mode}/fmt={fmt}:sharing={actual_sharing}/rate={actual_rate}/ch={actual_ch}/dev={actual_dev}"
+                        ));
+                        (api.close_stream)(stream);
                     }
-                    (api.set_direction)(builder, AAUDIO_DIRECTION_OUTPUT);
-                    (api.set_sharing_mode)(builder, AAUDIO_SHARING_MODE_EXCLUSIVE);
-                    (api.set_performance_mode)(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-                    if let Some(f) = api.set_usage { f(builder, AAUDIO_USAGE_MEDIA); }
-                    if let Some(f) = api.set_content_type { f(builder, AAUDIO_CONTENT_TYPE_MUSIC); }
-                    (api.set_sample_rate)(builder, rate);
-                    (api.set_channel_count)(builder, channels);
-                    (api.set_format)(builder, fmt);
-                    if device_id > 0 {
-                        (api.set_device_id)(builder, device_id);
-                    }
-
-                    let mut stream: *mut c_void = std::ptr::null_mut();
-                    let open_res = (api.open_stream)(builder, &mut stream);
-                    (api.delete_builder)(builder);
-
-                    if open_res != AAUDIO_OK || stream.is_null() {
-                        reasons.push(format!("fmt={fmt}:open={open_res}"));
-                        continue;
-                    }
-
-                    let actual_sharing = (api.get_sharing_mode)(stream);
-                    let actual_rate = (api.get_sample_rate)(stream);
-                    let actual_ch = (api.get_channel_count)(stream);
-                    let actual_fmt = (api.get_format)(stream);
-                    let actual_dev = (api.get_device_id)(stream);
-
-                    let exact = actual_sharing == AAUDIO_SHARING_MODE_EXCLUSIVE
-                        && actual_rate == rate
-                        && actual_ch == channels
-                        && actual_fmt == fmt
-                        && (device_id <= 0 || actual_dev == device_id);
-
-                    if exact {
-                        let _ = (api.request_start)(stream);
-                        return Ok(Self {
-                            api,
-                            stream,
-                            sample_rate: actual_rate,
-                            channels: actual_ch,
-                            format: actual_fmt,
-                            bytes_per_frame: bytes_per_sample * actual_ch,
-                            device_id: actual_dev,
-                            written_frames: AtomicI64::new(0),
-                        });
-                    }
-
-                    reasons.push(format!(
-                        "fmt={fmt}:sharing={actual_sharing}/rate={actual_rate}/ch={actual_ch}/dev={actual_dev}"
-                    ));
-                    (api.close_stream)(stream);
                 }
             }
 
@@ -239,12 +264,16 @@ mod android_impl {
                 if let Some(flush) = self.api.request_flush {
                     let _ = flush(self.stream);
                 }
+                let baseline = (self.api.get_frames_read)(self.stream).max(0);
+                self.flush_baseline_frames.store(baseline, Ordering::Relaxed);
             }
             self.written_frames.store(0, Ordering::Relaxed);
         }
 
         pub fn frames_played(&self) -> i64 {
-            unsafe { (self.api.get_frames_read)(self.stream).max(0) }
+            let total = unsafe { (self.api.get_frames_read)(self.stream).max(0) };
+            let base = self.flush_baseline_frames.load(Ordering::Relaxed);
+            (total - base).max(0)
         }
 
         pub fn output_bits(&self) -> i32 {

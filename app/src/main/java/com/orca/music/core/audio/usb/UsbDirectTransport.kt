@@ -114,6 +114,9 @@ internal class UsbDirectTransport private constructor(
             OrcaRustAudio.nativeUsbClose(handle)
         }
         handle = 0
+        if (UsbDirectDevices.activeClaimedDeviceId == usbDeviceId) {
+            UsbDirectDevices.activeClaimedDeviceId = null
+        }
         runCatching { connection.close() }
     }
 
@@ -149,7 +152,7 @@ internal class UsbDirectTransport private constructor(
             rate: Int,
             channels: Int,
             sourceBits: Int,
-            rememberedDb: Double?,
+            initialVolumeFraction: Float = 1f,
         ): UsbDirectTransport {
             if (!OrcaRustAudio.isLoaded) throw BitPerfectTransportException("rust_core_unloaded")
             val connection = manager.openDevice(device) ?: throw BitPerfectTransportException("cannot_open_usb")
@@ -158,6 +161,7 @@ internal class UsbDirectTransport private constructor(
                 val raw = connection.rawDescriptors ?: throw BitPerfectTransportException("no_descriptors")
                 val plans = plans(raw, rate, channels, sourceBits)
                 if (plans.isEmpty()) throw BitPerfectTransportException("format_unsupported")
+                UsbDirectDevices.activeClaimedDeviceId = device.deviceId
                 handle = OrcaRustAudio.nativeUsbOpen(connection.fileDescriptor, encode(plans))
                 if (handle == 0L) throw BitPerfectTransportException("usb_open_failed")
                 val chosenIndex = OrcaRustAudio.nativeUsbChosen(handle)
@@ -169,12 +173,7 @@ internal class UsbDirectTransport private constructor(
                     if (input) reply.copyInto(data)
                 }
                 val volume = UsbVolume.feature(raw, plan.alternate.control, plan.alternate.terminal, channels)
-                    ?.let { feature -> runCatching { UsbVolume.Volume.open(control, feature) }.getOrNull() }
-                if (volume != null && rememberedDb != null) {
-                    val snapshot = volume.snapshot
-                    val target = minOf(maxOf(rememberedDb, snapshot.minDb), snapshot.restoreLimitDb)
-                    runCatching { volume.set(control, target) }
-                }
+                    ?.let { feature -> runCatching { UsbVolume.Volume.open(control, feature, initialVolumeFraction) }.getOrNull() }
                 val stableKey = runCatching {
                     UsbDirectDevices.stableKeyForSerial(device.serialNumber, device.vendorId, device.productId)
                 }.getOrNull()
@@ -188,6 +187,9 @@ internal class UsbDirectTransport private constructor(
                     volumeControl = volume,
                 )
             } catch (error: Exception) {
+                if (UsbDirectDevices.activeClaimedDeviceId == device.deviceId) {
+                    UsbDirectDevices.activeClaimedDeviceId = null
+                }
                 if (handle != 0L && OrcaRustAudio.isLoaded) OrcaRustAudio.nativeUsbClose(handle)
                 runCatching { connection.close() }
                 throw error as? BitPerfectTransportException ?: BitPerfectTransportException("usb_unsupported", error)

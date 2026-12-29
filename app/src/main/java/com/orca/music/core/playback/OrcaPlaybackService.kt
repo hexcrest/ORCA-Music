@@ -1442,7 +1442,7 @@ class OrcaPlaybackService : MediaLibraryService() {
                     preferredOutputEncodingProvider = { format -> resolvePreferredOutputEncoding(format) },
                     isAudible = isAudible,
                     isBitPerfectEnabled = { userPreferencesManager.bitPerfectMode },
-                    onTargetConfigured = { configuredFormat, targetEncoding ->
+                    onBeforeDelegateConfigure = { configuredFormat, targetEncoding ->
                         negotiateHardwareBitPerfectMixer(
                             sampleRate = configuredFormat.sampleRate,
                             media3Encoding = targetEncoding.toMedia3PcmEncoding(),
@@ -3580,6 +3580,13 @@ class OrcaPlaybackService : MediaLibraryService() {
         audioDeviceCallback = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                 if (addedDevices?.any { it.isSink } != true) return
+                val claimedUsbOnly = com.orca.music.core.audio.usb.UsbDirectDevices.isActivelyClaimingUsb() &&
+                    addedDevices.all {
+                        it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+                    }
+                if (claimedUsbOnly) return
                 AudioRouting.forget()
                 val willRebuild = shouldEnableFloatOutput() != configuredFloatOutput
                 requestOutputReconfiguration()
@@ -3591,6 +3598,15 @@ class OrcaPlaybackService : MediaLibraryService() {
 
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
                 if (removedDevices?.any { it.isSink } != true) return
+                // Detaching kernel snd-usb-audio for direct UAC output triggers a synthetic HAL removal;
+                // physical cable unplug is still handled immediately by UsbDirectDevices (ACTION_USB_DEVICE_DETACHED).
+                val claimedUsbOnly = com.orca.music.core.audio.usb.UsbDirectDevices.isActivelyClaimingUsb() &&
+                    removedDevices.all {
+                        it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+                    }
+                if (claimedUsbOnly) return
                 if (removedDevices.any { it.id == AudioRouting.selectedId.value }) {
                     AudioRouting.forget()
                 }
@@ -3631,6 +3647,7 @@ class OrcaPlaybackService : MediaLibraryService() {
                     "android.media.VOLUME_CHANGED_ACTION" -> {
                         if (intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) == AudioManager.STREAM_MUSIC) {
                             syncDspRouteAndVolume(forceReattach = false)
+                            com.orca.music.core.audio.usb.DacVolume.syncWithSystemVolume(audioManager)
                         }
                     }
                 }

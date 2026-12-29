@@ -450,9 +450,6 @@ fun AudioPipelineDialog(
                             PipelineRow("Sink Precision", sinkPrecisionText)
                             PipelineRow("Mixer Mode", mixerModeText)
                             PipelineRow("Sink Sample Rate", if (audioOutputStatus.sinkSampleRateHz > 0) "${audioOutputStatus.sinkSampleRateHz} Hz" else sampleRate)
-                            if (audioOutputStatus.usbVolumeSupported && audioOutputStatus.usbVolumeDb != null) {
-                                PipelineRow("USB Hardware Volume", "${"%.1f".format(audioOutputStatus.usbVolumeDb)} dB (UAC Feature Unit)")
-                            }
                             PipelineRow(
                                 label = "Signal Verdict",
                                 value = signalVerdict,

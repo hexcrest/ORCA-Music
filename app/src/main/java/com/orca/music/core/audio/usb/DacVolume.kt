@@ -1,5 +1,6 @@
 package com.orca.music.core.audio.usb
 
+import android.media.AudioManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -101,6 +102,22 @@ object DacVolume {
         if (next == current) return false
         set(next)
         return true
+    }
+
+    @Synchronized
+    fun syncWithSystemVolume(audioManager: AudioManager?) {
+        val vol = snapshot?.takeIf { it.available } ?: return
+        val transport = activeTransport ?: return
+        val am = audioManager ?: return
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        val fraction = cur.toFloat() / max.toFloat()
+        val targetDb = UsbVolume.Volume.targetDbForFraction(vol.minDb, vol.maxDb, fraction)
+        runCatching { transport.setVolume(targetDb) }
+            .onSuccess { updated ->
+                snapshot = updated
+                publishSnapshot(updated)
+            }
     }
 
     internal fun fractionOf(volume: UsbVolume.Snapshot): Float {

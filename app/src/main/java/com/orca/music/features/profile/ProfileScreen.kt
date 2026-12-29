@@ -1337,61 +1337,6 @@ fun ProfileScreen(
                                     }
                                 }
                             )
-
-                            val dacVolFraction by com.orca.music.core.audio.usb.DacVolume.level.collectAsStateWithLifecycle()
-                            val dacVolDb by com.orca.music.core.audio.usb.DacVolume.currentDb.collectAsStateWithLifecycle()
-                            val dacVolName by com.orca.music.core.audio.usb.DacVolume.deviceName.collectAsStateWithLifecycle()
-                            if (bitPerfectMode && dacVolFraction != null && dacVolDb != null) {
-                                HorizontalDivider(color = OrcaChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "USB DAC Hardware Volume${dacVolName?.let { " · $it" } ?: ""}",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = OrcaChrome.ink
-                                        )
-                                        Text(
-                                            text = "${"%.1f".format(dacVolDb)} dB",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF34D399)
-                                        )
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        IconButton(
-                                            onClick = { com.orca.music.core.audio.usb.DacVolume.step(-1) },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Remove, contentDescription = "Decrease DAC volume", tint = OrcaChrome.ink)
-                                        }
-                                        Slider(
-                                            value = dacVolFraction ?: 0f,
-                                            onValueChange = { com.orca.music.core.audio.usb.DacVolume.set(it) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        IconButton(
-                                            onClick = { com.orca.music.core.audio.usb.DacVolume.step(1) },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Add, contentDescription = "Increase DAC volume", tint = OrcaChrome.ink)
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }

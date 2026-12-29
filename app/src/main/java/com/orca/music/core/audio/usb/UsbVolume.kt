@@ -147,14 +147,24 @@ internal object UsbVolume {
             private const val UAC2_CUR = 1
             private const val UAC2_RANGE = 2
             private const val UAC1_GET_CUR = 0x81
-            private const val STARTUP_DB = -40
 
-            fun open(control: UsbControl, feature: Feature): Volume {
+            /** Maps normalized system media volume [0f..1f] onto the DAC's hardware dB range cleanly. */
+            internal fun targetDbForFraction(minDb: Double, maxDb: Double, fraction: Float): Double {
+                val safeMax = minOf(maxDb, 0.0)
+                if (safeMax <= minDb) return minDb
+                val clamped = fraction.coerceIn(0f, 1f)
+                if (clamped <= 0f) return minDb
+                if (clamped >= 0.99f) return safeMax
+                val floorDb = maxOf(minDb, -36.0)
+                val curveDb = 20.0 * kotlin.math.log10(clamped.toDouble())
+                return curveDb.coerceIn(floorDb, safeMax)
+            }
+
+            fun open(control: UsbControl, feature: Feature, initialFraction: Float = 1f): Volume {
                 val index = (feature.unit shl 8) or feature.interface_
                 val ranges = mutableListOf<List<Range>>()
                 var current = Short.MIN_VALUE.toInt()
                 var restoreLimit = Short.MAX_VALUE.toInt()
-                val startup = mutableListOf<Int>()
                 val original = mutableListOf<Int>()
                 for (channel in feature.channels) {
                     val selector = 0x200 or channel
@@ -164,7 +174,6 @@ internal object UsbVolume {
                     current = maxOf(current, level)
                     restoreLimit = minOf(restoreLimit, level)
                     original += level
-                    startup += minOf(level, STARTUP_DB * 256)
                     ranges += if (feature.uac2) {
                         control.transfer(true, UAC2_RANGE, selector, index, data)
                         val count = (data[0].toInt() and 255) or ((data[1].toInt() and 255) shl 8)
@@ -186,23 +195,26 @@ internal object UsbVolume {
                 }
                 val min = ranges.maxOf { r -> r.minOf { it.min } }
                 val max = minOf(ranges.minOf { r -> r.maxOf { it.max } }, 0)
-                if (min >= max || min > STARTUP_DB * 256) {
-                    throw IllegalStateException("USB volume cannot provide startup attenuation")
+                if (min >= max) {
+                    throw IllegalStateException("USB volume range invalid")
                 }
+                val minDb = min / 256.0
+                val maxDb = max / 256.0
                 val volume = Volume(
                     feature,
                     ranges,
                     original,
                     Snapshot(
                         available = true,
-                        minDb = min / 256.0,
-                        maxDb = max / 256.0,
+                        minDb = minDb,
+                        maxDb = maxDb,
                         currentDb = current / 256.0,
                         restoreLimitDb = restoreLimit / 256.0,
                     ),
                 )
+                val initialDb = targetDbForFraction(minDb, maxDb, initialFraction)
                 try {
-                    volume.setTargets(control, startup)
+                    volume.set(control, initialDb)
                 } catch (error: Throwable) {
                     runCatching { volume.setTargets(control, original) }
                     throw error
