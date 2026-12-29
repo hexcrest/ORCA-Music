@@ -1255,13 +1255,13 @@ class OrcaPlaybackService : MediaLibraryService() {
             targetSampleRate = sampleRate,
             targetMedia3Encoding = media3Encoding,
             targetChannelCount = channelCount,
-        )
+        )?.takeIf { it.encoding == media3Encoding }
         if (best == null) {
             clearApi34MixerAttributes(device)
             lastBitPerfectMixerDevice = null
             AudioOutputStatus.publishHardwareBitPerfect(
                 active = false,
-                detail = "OS mixer (USB DAC did not advertise API 34+ bit-perfect)",
+                detail = "Bit-Exact PCM (Calls & Apps Coexist)",
             )
             return
         }
@@ -1331,7 +1331,7 @@ class OrcaPlaybackService : MediaLibraryService() {
     private fun requestOutputReconfiguration(forceRebuild: Boolean = false) {
         outputReconfigureJob?.cancel()
         outputReconfigureJob = serviceScope.launch {
-            while (::crossfadeEngine.isInitialized && crossfadeEngine.isCrossfadingState) {
+            while (isRebuildingPlayers || (::crossfadeEngine.isInitialized && crossfadeEngine.isCrossfadingState)) {
                 delay(50)
             }
             val targetFloat = shouldEnableFloatOutput()
@@ -1544,6 +1544,7 @@ class OrcaPlaybackService : MediaLibraryService() {
                 val oldActive = activeExoPlayerOrNull() ?: playerA
                 val oldStandby = if (oldActive === playerA) playerB else playerA
                 val initialVol = oldActive.volume
+                val restoreVol = initialVol.takeIf { it > 0.15f } ?: 1f
                 // Smoothly micro-fade out old active player to prevent hardware DAC pop / click
                 if (oldActive.isPlaying && initialVol > 0.05f) {
                     for (step in 1..4) {
@@ -1555,7 +1556,7 @@ class OrcaPlaybackService : MediaLibraryService() {
                 if (activePlayerOrNull() !== oldActive || crossfadeEngine.isTransitionOrHoldActive ||
                     crossfadeEngine.isHotSwappingActive
                 ) {
-                    if (activePlayerOrNull() === oldActive) oldActive.volume = initialVol
+                    if (activePlayerOrNull() === oldActive) oldActive.volume = restoreVol
                     return@launch
                 }
                 val wasPlaying = oldActive.playWhenReady
@@ -1568,7 +1569,7 @@ class OrcaPlaybackService : MediaLibraryService() {
                 val newPlayerA = try {
                     createPlayer(rfA, true)
                 } catch (e: Exception) {
-                    oldActive.volume = initialVol
+                    oldActive.volume = restoreVol
                     throw e
                 }
 
@@ -1576,7 +1577,7 @@ class OrcaPlaybackService : MediaLibraryService() {
                 newPlayerA.repeatMode = oldActive.repeatMode
                 newPlayerA.shuffleModeEnabled = oldActive.shuffleModeEnabled
                 newPlayerA.playbackParameters = oldActive.playbackParameters
-                newPlayerA.volume = if (wasPlaying) 0f else initialVol
+                newPlayerA.volume = if (wasPlaying) 0f else restoreVol
                 if (items.isNotEmpty()) {
                     newPlayerA.setMediaItems(items, currentIndex.coerceIn(items.indices), position)
                 }
@@ -1618,7 +1619,7 @@ class OrcaPlaybackService : MediaLibraryService() {
                             for (step in 1..4) {
                                 delay(10)
                                 if (activePlayerOrNull() !== newPlayerA) return@launch
-                                newPlayerA.volume = initialVol * step / 4f
+                                newPlayerA.volume = restoreVol * step / 4f
                             }
                         }
                     }
@@ -2233,6 +2234,14 @@ class OrcaPlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && ::crossfadeEngine.isInitialized &&
+                    !crossfadeEngine.isTransitionOrHoldActive && !crossfadeEngine.isHotSwappingActive
+                ) {
+                    val active = activePlayerOrNull() ?: playerA
+                    if (active.volume <= 0.01f) {
+                        active.volume = 1f
+                    }
+                }
                 monitorPlaybackRecovery()
                 updateAudioEffectSession()
                 syncLocks()

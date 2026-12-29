@@ -18,14 +18,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Delegating [AudioSink] implementing ORCA's Bit-Perfect USB Exclusive priority chain:
- *  A) Android 14+ `MIXER_BEHAVIOR_BIT_PERFECT` via Media3 `DefaultAudioSink` (when already negotiated)
- *  B) Direct UAC 1/2 kernel isochronous transfer via `UsbManager` FD handed into `rust-audio-core`
- *  C) Verified `AAudio` Exclusive stream via `rust-audio-core`
- *  D) Honest fallback to standard `DefaultAudioSink` (`"App Bit-Exact PCM (Android OS Mixer)"`).
- *
- * When **Rust Parametric EQ / DSP Mode** is selected, exclusive bypasses are released and all
- * audio routes cleanly through `fallback` (`DefaultAudioSink`).
+ * Delegating [AudioSink] coordinating ORCA's Bit-Perfect USB mode safely with Android OS calls,
+ * notifications, and concurrent apps:
+ *  A) Android 14+ `MIXER_BEHAVIOR_BIT_PERFECT` via Media3 `DefaultAudioSink` (when supported cleanly)
+ *  B) Standard high-precision `DefaultAudioSink` (`Bit-Exact PCM`), bypassing PEQ/DSP without
+ *     detaching kernel USB drivers or requesting exclusive USB hardware locks that break calls
+ *     or trigger OS permission popups.
  */
 @OptIn(UnstableApi::class)
 internal class OrcaExclusiveAudioSink(
@@ -54,22 +52,6 @@ internal class OrcaExclusiveAudioSink(
     private var currentChannels = 2
     private var listener: AudioSink.Listener? = null
     private var ended = false
-
-    init {
-        UsbDirectDevices.init(appContext)
-        UsbDirectDevices.onDetached = { detachedId ->
-            val usb = transport as? UsbDirectTransport
-            if (usb != null && usb.usbDeviceId == detachedId) {
-                usb.markDetached()
-                onRequestRebuild()
-            }
-        }
-        UsbDirectDevices.onChanged = {
-            if (isBitPerfectDirectEnabled() && transport !is UsbDirectTransport) {
-                onRequestRebuild()
-            }
-        }
-    }
 
     override fun setListener(listener: AudioSink.Listener) {
         this.listener = listener
@@ -126,94 +108,15 @@ internal class OrcaExclusiveAudioSink(
             return
         }
 
-        val sourceBits = BitPerfectPcm.sourceBits(inputFormat.pcmEncoding)
-        if (sourceBits != null && currentChannels in 1..2 && isAudible()) {
-            // Priority B: Verified AAudio Exclusive (keeps snd-usb-audio attached so volume keys work natively)
-            val am = audioManager
-            if (am != null) {
-                val exclusive = runCatching {
-                    ExclusiveTransport.open(
-                        manager = am,
-                        rate = currentSampleRate,
-                        channels = currentChannels,
-                        sourceBits = sourceBits,
-                    )
-                }.onFailure {
-                    Log.d(TAG, "AAudio exclusive unavailable (${it.message}), trying Direct UAC")
-                }.getOrNull()
-
-                if (exclusive != null) {
-                    transport = exclusive
-                    if (transportPlaying) exclusive.play()
-                    AudioOutputStatus.publishHardwareBitPerfect(
-                        active = true,
-                        detail = "${exclusive.deviceName} · ${exclusive.sampleRate} Hz · AAudio Exclusive",
-                    )
-                    AudioOutputStatus.publishPipelineSummary(
-                        mixerModeLabel = "Bit-Perfect AAudio Exclusive (Rust)",
-                        sinkDeviceName = exclusive.deviceName,
-                        sinkSampleRateHz = exclusive.sampleRate,
-                        activePeqLabel = "Bypassed (Bit-Perfect)",
-                    )
-                    return
-                }
-            }
-
-            // Priority C: Direct UAC 1/2 via Android UsbManager FD -> Rust kernel URB ring
-            val usbManager = UsbDirectDevices.manager(appContext)
-            val usbDevice = usbManager?.let { UsbDirectDevices.audioDevice(it) }
-            if (usbManager != null && usbDevice != null) {
-                if (!usbManager.hasPermission(usbDevice)) {
-                    UsbDirectDevices.requestPermission(appContext)
-                } else {
-                    val sysMax = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
-                    val sysCur = am?.getStreamVolume(AudioManager.STREAM_MUSIC)?.coerceIn(0, sysMax) ?: sysMax
-                    val sysFraction = sysCur.toFloat() / sysMax.toFloat()
-                    val direct = runCatching {
-                        UsbDirectTransport.open(
-                            manager = usbManager,
-                            device = usbDevice,
-                            rate = currentSampleRate,
-                            channels = currentChannels,
-                            sourceBits = sourceBits,
-                            initialVolumeFraction = sysFraction,
-                        )
-                    }.onFailure {
-                        Log.d(TAG, "USB Direct open skipped (${it.message}), using OS mixer fallback")
-                    }.getOrNull()
-
-                    if (direct != null) {
-                        transport = direct
-                        DacVolume.attach(direct)
-                        if (transportPlaying) direct.play()
-                        AudioOutputStatus.publishHardwareBitPerfect(
-                            active = true,
-                            detail = "${direct.deviceName} · ${direct.sampleRate} Hz · ${direct.outputBits}-bit UAC",
-                        )
-                        AudioOutputStatus.publishPipelineSummary(
-                            mixerModeLabel = "Bit-Perfect USB Direct (Rust UAC Isochronous)",
-                            sinkDeviceName = direct.deviceName,
-                            sinkSampleRateHz = direct.sampleRate,
-                            activePeqLabel = "Bypassed (Bit-Perfect)",
-                            usbVolumeDb = direct.volume?.currentDb,
-                            usbVolumeMinDb = direct.volume?.minDb,
-                            usbVolumeMaxDb = direct.volume?.maxDb,
-                            usbVolumeSupported = direct.volume?.available == true,
-                        )
-                        return
-                    }
-                }
-            }
-        }
-
-        // Priority D: Honest fallback (never claim exclusive hardware mode)
+        // Coexists cleanly with phone calls, notifications, and other apps (no kernel usbdevfs hijack
+        // and no exclusive MMAP HAL lock that blocks calls or drops audio on interruption).
         if (isAudible()) {
             AudioOutputStatus.publishHardwareBitPerfect(
                 active = false,
-                detail = "App Bit-Exact PCM (Android OS Mixer)",
+                detail = "Bit-Exact PCM (Calls & Apps Coexist)",
             )
             AudioOutputStatus.publishPipelineSummary(
-                mixerModeLabel = "App Bit-Exact PCM (Android OS Mixer)",
+                mixerModeLabel = "Bit-Exact PCM (Calls & Apps Coexist)",
                 sinkDeviceName = "Android OS Mixer",
                 sinkSampleRateHz = currentSampleRate,
                 activePeqLabel = "Bypassed (Bit-Exact)",
